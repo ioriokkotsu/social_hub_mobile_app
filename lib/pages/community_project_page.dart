@@ -1,9 +1,13 @@
+import 'dart:async';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:social_hub/pages/home_page.dart';
 import 'package:social_hub/services/future_builder.dart';
 import 'package:social_hub/services/search_events.dart';
 import 'package:social_hub/theme/theme.dart';
+import 'package:social_hub/utils/firestore_helpers.dart';
 
 class CommunityProjectsPage extends StatefulWidget {
   const CommunityProjectsPage({super.key});
@@ -13,11 +17,51 @@ class CommunityProjectsPage extends StatefulWidget {
 }
 
 class _CommunityProjectsPageState extends State<CommunityProjectsPage> {
-  String keyword = '';
+  String _debouncedKeyword = '';
   bool isExtendedSearch = false;
-  List<String> filters = ['All', 'Technology', 'Education', 'Healthcare', 'Environment','Community Welfare'];
-  List<bool> isSelectedFilters = [true, false, false, false, false, false];
-  TextEditingController searchController = TextEditingController();
+  final List<String> filters = const [
+    'All',
+    'Technology',
+    'Education',
+    'Healthcare',
+    'Environment',
+    'Community Welfare',
+  ];
+  int _selectedFilterIndex = 0;
+  final TextEditingController searchController = TextEditingController();
+  Timer? _debounce;
+  late Future<List<DocumentSnapshot<Map<String, dynamic>>>> _eventsFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _eventsFuture = _fetchEvents();
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    searchController.dispose();
+    super.dispose();
+  }
+
+  Future<List<DocumentSnapshot<Map<String, dynamic>>>> _fetchEvents() {
+    return searchEvents(_debouncedKeyword, 'title', filters[_selectedFilterIndex]);
+  }
+
+  void _onSearchChanged(String value) {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted) return;
+      final normalized = value.trim();
+      if (normalized == _debouncedKeyword) return;
+      setState(() {
+        _debouncedKeyword = normalized;
+        _eventsFuture = _fetchEvents();
+      });
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
@@ -29,10 +73,9 @@ class _CommunityProjectsPageState extends State<CommunityProjectsPage> {
           elevation: 0,
           iconTheme: const IconThemeData(color: AppColors.textMuted),
           titleSpacing: 0,
-          title: const Text(
+          title: Text(
             'Community Events',
-            style: TextStyle(
-              fontFamily: 'Poppins',
+            style: GoogleFonts.poppins(
               color: AppColors.textMain,
               fontSize: 20,
               fontWeight: FontWeight.bold,
@@ -42,12 +85,12 @@ class _CommunityProjectsPageState extends State<CommunityProjectsPage> {
         body: Column(
           children: [
             AnimatedContainer(
-              padding: EdgeInsets.fromLTRB(24, 0, 24, 16),
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
               decoration: BoxDecoration(
                 color: AppColors.surface,
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withOpacity(0.02),
+                    color: Colors.black.withValues(alpha: 0.02),
                     offset: const Offset(0, 4),
                     blurRadius: 10,
                   ),
@@ -66,7 +109,7 @@ class _CommunityProjectsPageState extends State<CommunityProjectsPage> {
                             borderRadius: BorderRadius.circular(12),
                             boxShadow: [
                               BoxShadow(
-                                color: Colors.black.withOpacity(0.05),
+                                color: Colors.black.withValues(alpha: 0.05),
                                 blurRadius: 2,
                                 offset: const Offset(0, 1),
                               ),
@@ -78,12 +121,8 @@ class _CommunityProjectsPageState extends State<CommunityProjectsPage> {
                           ),
                           child: TextField(
                             controller: searchController,
-                            onChanged: (value) {
-                              setState(() {
-                                keyword = value;
-                              });
-                            },
-                            decoration: InputDecoration(
+                            onChanged: _onSearchChanged,
+                            decoration: const InputDecoration(
                               hintText: 'Search all events...',
                               hintStyle: TextStyle(
                                 color: AppColors.textMuted,
@@ -99,19 +138,15 @@ class _CommunityProjectsPageState extends State<CommunityProjectsPage> {
                         width: 48,
                         height: 48,
                         decoration: BoxDecoration(
-                          color: AppColors.primary.withOpacity(0.1),
+                          color: AppColors.primary.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: IconButton(
-                          icon: Icon(Icons.tune),
+                          icon: const Icon(Icons.tune),
                           color: AppColors.primary,
                           onPressed: () {
                             setState(() {
                               isExtendedSearch = !isExtendedSearch;
-                              for (int i = 1; i < isSelectedFilters.length; i++) {
-                                isSelectedFilters[i] = false;
-                              }
-                              isSelectedFilters[0] = true;
                             });
                           },
                         ),
@@ -121,26 +156,23 @@ class _CommunityProjectsPageState extends State<CommunityProjectsPage> {
                   AnimatedSize(
                     duration: const Duration(milliseconds: 400),
                     curve: Curves.easeInOut,
-
-                    child: Padding(
-                      padding: const EdgeInsets.only(top: 12),
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: [
-                            if (isExtendedSearch) ...[
-                              boxFilterOptions(isSelectedFilters, filters),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
+                    child: isExtendedSearch
+                        ? Padding(
+                            padding: const EdgeInsets.only(top: 12),
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: _buildFilterOptions(),
+                            ),
+                          )
+                        : const SizedBox.shrink(),
                   ),
                 ],
               ),
             ),
             Expanded(
-              child: FirestoreFutureBuilder(
+              child: FirestoreFutureBuilder<
+                List<DocumentSnapshot<Map<String, dynamic>>>
+              >(
                 empty: const Center(
                   child: Text(
                     'No projects found.',
@@ -151,27 +183,29 @@ class _CommunityProjectsPageState extends State<CommunityProjectsPage> {
                   ),
                 ),
                 loading: const Center(child: CircularProgressIndicator()),
-                future: searchEvents(keyword, 'title', context,filters[isSelectedFilters.indexWhere((value) => value == true)]),
+                future: _eventsFuture,
                 builder: (snapshot) {
                   return ListView.builder(
                     itemCount: snapshot.length,
                     itemBuilder: (context, index) {
-                      var event =
-                          snapshot[index].data() as Map<String, dynamic>;
+                      final event = snapshot[index].data();
+                      if (event == null) {
+                        return const SizedBox.shrink();
+                      }
                       return Column(
                         children: [
                           const SizedBox(height: 24),
                           card(
                             context,
-                            event['eventTitle'] ?? 'No Title',
-                            event['eventDescription'] ??
+                            event['eventTitle']?.toString() ?? 'No Title',
+                            event['eventDescription']?.toString() ??
                                 'No description available',
-                            event['amountRaised']?.toDouble() ?? 0,
-                            event['amountTarget']?.toDouble() ?? 0,
+                            asDouble(event['amountRaised']),
+                            asDouble(event['amountTarget']),
                             snapshot[index].id,
-                            event['eventCategory'] ?? 'Uncategorized',
-                            event['eventImageURL'] ??
-                                'https://images.unsplash.com/photo-1506744038136-46273834b3fb?ixlib=rb-4.0.3&ixid=M3wxMjA3fDB8MHxzZWFyY2h8Mnx8cHJvamVjdHxlbnwwfHwwfHx8MA%3D%3D&auto=format&fit=crop&w=800&q=60',
+                            event['eventCategory']?.toString() ??
+                                'Uncategorized',
+                            eventImageUrl(event),
                           ),
                         ],
                       );
@@ -186,49 +220,38 @@ class _CommunityProjectsPageState extends State<CommunityProjectsPage> {
     );
   }
 
-  Widget boxFilterOptions(List<bool> selected, List<String> filters) {
+  Widget _buildFilterOptions() {
     return Row(
       children: List.generate(filters.length, (index) {
-        bool isSelected = selected[index];
+        final isSelected = _selectedFilterIndex == index;
 
         return Padding(
           padding: const EdgeInsets.only(right: 8),
-
           child: GestureDetector(
             onTap: () {
+              if (_selectedFilterIndex == index) return;
               setState(() {
-                for (int i = 0; i < selected.length; i++) {
-                  selected[i] = false;
-                }
-
-                selected[index] = true;
+                _selectedFilterIndex = index;
+                _eventsFuture = _fetchEvents();
               });
             },
-
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 250),
-
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-
               decoration: BoxDecoration(
                 color: isSelected
                     ? AppColors.primary
-                    : AppColors.primary.withOpacity(0.1),
-
+                    : AppColors.primary.withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(12),
-
                 border: Border.all(
                   color: AppColors.primary,
                   width: isSelected ? 2 : 1,
                 ),
               ),
-
               child: Text(
                 filters[index],
-
                 style: GoogleFonts.poppins(
                   color: isSelected ? Colors.white : AppColors.primary,
-
                   fontSize: 14,
                   fontWeight: FontWeight.bold,
                 ),

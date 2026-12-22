@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:social_hub/admin/pages/admin_dashboard_page.dart';
 import 'package:social_hub/auth/role_selection_page.dart';
 import 'package:social_hub/auth/sign_up_page.dart';
-import 'package:social_hub/theme/theme.dart';
-import '../services/auth_service.dart';
 import 'package:social_hub/pages/main_page.dart';
-import 'package:social_hub/admin/pages/admin_dashboard_page.dart';
+import 'package:social_hub/services/auth_service.dart';
+import 'package:social_hub/theme/theme.dart';
 
 class LogInPage extends StatefulWidget {
   const LogInPage({super.key, required this.selectedRole});
@@ -22,52 +23,104 @@ class _LogInPageState extends State<LogInPage> {
 
   bool _isLoading = false;
 
+  @override
+  void dispose() {
+    _emailController.dispose();
+    _passwordController.dispose();
+    super.dispose();
+  }
+
   Future<void> _loginForSelectedRole() async {
-    final messenger = ScaffoldMessenger.of(context);
-    final navigator = Navigator.of(context);
+    final email = _emailController.text.trim();
+    final password = _passwordController.text.trim();
+
+    if (email.isEmpty || password.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please enter both email and password.'),
+          backgroundColor: AppColors.red500,
+        ),
+      );
+      return;
+    }
 
     setState(() => _isLoading = true);
 
     try {
-      final credential = await _authService.loginWithEmail(
-        _emailController.text.trim(),
-        _passwordController.text.trim(),
-      );
+      final credential = await _authService.loginWithEmail(email, password);
 
-      final uid = credential.user?.uid;
-      if (uid == null) throw Exception('Failed to retrieve user id');
+      final user = credential.user;
+      final uid = user?.uid;
+      if (user == null || uid == null) {
+        throw Exception('Failed to retrieve user id');
+      }
 
       if (widget.selectedRole == 'ngo') {
         final ngoDoc = await _authService.getCollectionData(uid, 'ngo');
-        if (ngoDoc != null) {
-          if (mounted)
-            navigator.pushReplacement(
-              createSlideRoute(const AdminDashboardPage()),
-            );
-          return;
+        if (ngoDoc == null) {
+          await _authService.signOut();
+          throw Exception('No NGO profile found for this account.');
         }
-        await _authService.signOut();
-        throw Exception('No NGO profile found for this account.');
+        if (ngoDoc['isVerified'] != true) {
+          await _authService.signOut();
+          throw Exception(
+            'Your NGO account is pending administrator verification.',
+          );
+        }
+        if (mounted) {
+          Navigator.of(context).pushAndRemoveUntil(
+            createSlideRoute(const AdminDashboardPage()),
+            (_) => false,
+          );
+        }
+        return;
       }
 
       final userDoc = await _authService.getCollectionData(uid, 'users');
       if (userDoc != null) {
-        if (mounted)
-          navigator.pushReplacement(createSlideRoute(const MainPage()));
+        if (mounted) {
+          Navigator.of(context).pushAndRemoveUntil(
+            createSlideRoute(const MainPage()),
+            (_) => false,
+          );
+        }
         return;
       }
+
+      if (!user.emailVerified) {
+        await _authService.signOut();
+        throw Exception(
+          'Please verify your email address before logging in.',
+        );
+      }
+
       await _authService.signOut();
       throw Exception('No volunteer profile found for this account.');
     } catch (e) {
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(e.toString()),
-          backgroundColor: AppColors.red500,
-        ),
-      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.toString()),
+            backgroundColor: AppColors.red500,
+          ),
+        );
+      }
       debugPrint(e.toString());
     } finally {
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  void _handleBack() {
+    if (Navigator.canPop(context)) {
+      Navigator.maybePop(context);
+    } else {
+      Navigator.pushReplacement(
+        context,
+        createSlideRoute(const RoleSelectionPage()),
+      );
     }
   }
 
@@ -79,10 +132,7 @@ class _LogInPageState extends State<LogInPage> {
         elevation: 0,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: AppColors.textMain),
-          onPressed: () => Navigator.push(
-            context,
-            createSlideRoute(const RoleSelectionPage()),
-          ),
+          onPressed: _handleBack,
         ),
       ),
       backgroundColor: AppColors.appBg,
@@ -109,8 +159,7 @@ class _LogInPageState extends State<LogInPage> {
                   const SizedBox(width: 12),
                   Text(
                     widget.selectedRole == 'ngo' ? 'NGO' : 'Volunteer',
-                    style: const TextStyle(
-                      fontFamily: 'Poppins',
+                    style: GoogleFonts.poppins(
                       fontSize: 28,
                       fontWeight: FontWeight.bold,
                       color: AppColors.textMain,
@@ -119,10 +168,9 @@ class _LogInPageState extends State<LogInPage> {
                 ],
               ),
               const SizedBox(height: 16),
-              const Text(
+              Text(
                 'Log In Account',
-                style: TextStyle(
-                  fontFamily: 'Poppins',
+                style: GoogleFonts.poppins(
                   fontSize: 28,
                   fontWeight: FontWeight.bold,
                   color: AppColors.textMain,
@@ -132,34 +180,25 @@ class _LogInPageState extends State<LogInPage> {
                 widget.selectedRole == 'ngo'
                     ? 'NGO account selected. Log in as NGO.'
                     : 'Volunteer account selected. Log in as volunteer.',
-                style: const TextStyle(
+                style: GoogleFonts.inter(
                   color: AppColors.textMuted,
                   fontSize: 14,
                 ),
               ),
               const SizedBox(height: 32),
-
-              _buildTextField('Email Address', _emailController, false),
+              _buildTextField(
+                'Email Address',
+                _emailController,
+                false,
+                keyboardType: TextInputType.emailAddress,
+              ),
               const SizedBox(height: 16),
               _buildTextField('Password', _passwordController, true),
               const SizedBox(height: 32),
-
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton(
                   onPressed: _isLoading ? null : _loginForSelectedRole,
-                  onLongPress: _isLoading
-                      ? null
-                      : () {
-                          if (widget.selectedRole == 'ngo') {
-                            _emailController.text = 'help@eduglobal.org';
-                            _passwordController.text = 'eduglobal';
-                          } else {
-                            _emailController.text = 'faiz@gmail.com';
-                            _passwordController.text = 'faiz123';
-                          }
-                          _loginForSelectedRole();
-                        },
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.primary,
                     padding: const EdgeInsets.symmetric(vertical: 16),
@@ -178,27 +217,25 @@ class _LogInPageState extends State<LogInPage> {
                             strokeWidth: 2,
                           ),
                         )
-                      : const Text(
+                      : Text(
                           'Log In',
-                          style: TextStyle(
+                          style: GoogleFonts.poppins(
                             color: Colors.white,
                             fontSize: 16,
                             fontWeight: FontWeight.bold,
-                            fontFamily: 'Poppins',
                           ),
                         ),
                 ),
               ),
-
               const SizedBox(height: 48),
               widget.selectedRole == 'ngo'
                   ? const SizedBox.shrink()
                   : Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        const Text(
-                          "Dont have an account? ",
-                          style: TextStyle(
+                        Text(
+                          "Don't have an account? ",
+                          style: GoogleFonts.inter(
                             color: AppColors.textMuted,
                             fontSize: 14,
                           ),
@@ -210,9 +247,9 @@ class _LogInPageState extends State<LogInPage> {
                               SignUpPage(selectedRole: widget.selectedRole),
                             ),
                           ),
-                          child: const Text(
+                          child: Text(
                             'Sign Up Now',
-                            style: TextStyle(
+                            style: GoogleFonts.inter(
                               color: AppColors.primary,
                               fontWeight: FontWeight.bold,
                               fontSize: 14,
@@ -231,8 +268,9 @@ class _LogInPageState extends State<LogInPage> {
   Widget _buildTextField(
     String hint,
     TextEditingController controller,
-    bool isPassword,
-  ) {
+    bool isPassword, {
+    TextInputType? keyboardType,
+  }) {
     return Container(
       decoration: BoxDecoration(
         color: AppColors.surface,
@@ -242,10 +280,12 @@ class _LogInPageState extends State<LogInPage> {
       child: TextField(
         controller: controller,
         obscureText: isPassword,
-        style: const TextStyle(color: AppColors.textMain, fontSize: 14),
+        keyboardType: keyboardType,
+        autocorrect: false,
+        style: GoogleFonts.inter(color: AppColors.textMain, fontSize: 14),
         decoration: InputDecoration(
           hintText: hint,
-          hintStyle: const TextStyle(color: AppColors.textMuted),
+          hintStyle: GoogleFonts.inter(color: AppColors.textMuted),
           border: InputBorder.none,
           contentPadding: const EdgeInsets.all(16),
         ),

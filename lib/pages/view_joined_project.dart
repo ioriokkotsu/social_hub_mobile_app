@@ -1,10 +1,13 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:shimmer/shimmer.dart';
 import 'package:social_hub/pages/log_hours_page.dart';
 import 'package:social_hub/services/auth_service.dart';
 import 'package:social_hub/services/future_builder.dart';
-import 'package:social_hub/services/stream_builder.dart';
 import 'package:social_hub/theme/theme.dart';
+import 'package:social_hub/utils/firestore_helpers.dart';
+import 'package:social_hub/widgets/safe_network_image.dart';
 
 class ViewJoinedProjectPage extends StatefulWidget {
   const ViewJoinedProjectPage({
@@ -23,33 +26,141 @@ class ViewJoinedProjectPage extends StatefulWidget {
 }
 
 class _ViewJoinedProjectPageState extends State<ViewJoinedProjectPage> {
+  late final Future<DocumentSnapshot<Map<String, dynamic>>> _eventFuture;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _approvedLogsStream;
+
+  @override
+  void initState() {
+    super.initState();
+    final firestore = FirebaseFirestore.instance;
+    final eventRef = firestore.collection('communityEvents').doc(widget.eventID);
+    _eventFuture = eventRef.get();
+
+    final currentUser = AuthService().currentUser;
+    if (currentUser != null) {
+      final userRef = firestore.collection('users').doc(currentUser.uid);
+      _approvedLogsStream = firestore
+          .collection('volunteerLogs')
+          .where('userID', isEqualTo: userRef)
+          .where('eventID', isEqualTo: eventRef)
+          .where('status', isEqualTo: 'Approved')
+          .snapshots();
+    }
+  }
+
+  Widget _buildStatCard({
+    required IconData icon,
+    required Color iconColor,
+    required Widget value,
+    required String label,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.gray100),
+      ),
+      child: Column(
+        children: [
+          Icon(icon, color: iconColor, size: 24),
+          const SizedBox(height: 8),
+          value,
+          const SizedBox(height: 4),
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 10,
+              color: AppColors.textMuted,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.5,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHoursText(int logHours) {
+    return Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(
+            text: logHours.toString(),
+            style: const TextStyle(
+              fontSize: 24,
+              fontWeight: FontWeight.bold,
+              color: AppColors.textMain,
+            ),
+          ),
+          const TextSpan(
+            text: ' hrs',
+            style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCountText(int taskCount) {
+    return Text(
+      taskCount.toString(),
+      style: const TextStyle(
+        fontSize: 24,
+        fontWeight: FontWeight.bold,
+        color: AppColors.textMain,
+      ),
+    );
+  }
+
+  Widget _buildStatShimmer() {
+    return Shimmer.fromColors(
+      baseColor: Colors.grey.shade300,
+      highlightColor: Colors.grey.shade100,
+      child: Container(
+        width: 48,
+        height: 28,
+        decoration: BoxDecoration(
+          color: Colors.grey[300],
+          borderRadius: BorderRadius.circular(8),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.appBg,
       body: Column(
         children: [
-          
           SizedBox(
             height: 200,
             child: Stack(
               children: [
-                FirestoreFutureBuilder(
-                  future: FirebaseFirestore.instance
-                      .collection('communityEvents')
-                      .doc(widget.eventID)
-                      .get(),
-                  builder: (event) {
-                    return Image.network(
-                      event['eventImageURL'] ??
-                          'https://images.unsplash.com/photo-1542601906990-b4d3fb778b09?w=600&q=80',
-                      width: double.infinity,
-                      height: double.infinity,
-                      fit: BoxFit.cover,
-                    );
-                  }
+                Positioned.fill(
+                  child:
+                      FirestoreFutureBuilder<
+                        DocumentSnapshot<Map<String, dynamic>>
+                      >(
+                        future: _eventFuture,
+                        empty: const SafeNetworkImage(
+                          imageUrl: null,
+                          width: double.infinity,
+                          height: double.infinity,
+                        ),
+                        builder: (event) {
+                          final eventData = event.data();
+                          return SafeNetworkImage(
+                            imageUrl: eventImageUrl(eventData),
+                            width: double.infinity,
+                            height: double.infinity,
+                            fit: BoxFit.cover,
+                          );
+                        },
+                      ),
                 ),
-                Container(color: Colors.black.withOpacity(0.4)),
+                Container(color: Colors.black.withValues(alpha: 0.4)),
                 SafeArea(
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
@@ -65,7 +176,7 @@ class _ViewJoinedProjectPageState extends State<ViewJoinedProjectPage> {
                             width: 40,
                             height: 40,
                             decoration: BoxDecoration(
-                              color: Colors.black.withOpacity(0.3),
+                              color: Colors.black.withValues(alpha: 0.3),
                               shape: BoxShape.circle,
                             ),
                             child: const Icon(
@@ -81,9 +192,9 @@ class _ViewJoinedProjectPageState extends State<ViewJoinedProjectPage> {
                             vertical: 6,
                           ),
                           decoration: BoxDecoration(
-                            color: Colors.green.withOpacity(0.2),
+                            color: Colors.green.withValues(alpha: 0.2),
                             border: Border.all(
-                              color: Colors.green.withOpacity(0.5),
+                              color: Colors.green.withValues(alpha: 0.5),
                             ),
                             borderRadius: BorderRadius.circular(20),
                           ),
@@ -116,8 +227,6 @@ class _ViewJoinedProjectPageState extends State<ViewJoinedProjectPage> {
               ],
             ),
           ),
-
-          
           Expanded(
             child: Container(
               transform: Matrix4.translationValues(0.0, -24.0, 0.0),
@@ -134,163 +243,81 @@ class _ViewJoinedProjectPageState extends State<ViewJoinedProjectPage> {
                 children: [
                   Text(
                     widget.eventTitle,
-                    style: TextStyle(
-                      fontFamily: 'Poppins',
+                    style: GoogleFonts.poppins(
                       fontSize: 24,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
                   const SizedBox(height: 24),
-
-                  
-                  const Text(
+                  Text(
                     'Your Impact Here',
-                    style: TextStyle(
-                      fontFamily: 'Poppins',
+                    style: GoogleFonts.poppins(
                       fontSize: 14,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
                   const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Container(
-                          padding: const EdgeInsets.all(16),
-                          decoration: BoxDecoration(
-                            color: AppColors.surface,
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(color: AppColors.gray100),
-                          ),
-                          child: Column(
-                            children: [
-                              Icon(
-                                Icons.schedule,
-                                color: AppColors.primary,
-                                size: 24,
-                              ),
-                              SizedBox(height: 8),
-                              FirestoreStreamBuilder(
-                                stream: FirebaseFirestore.instance
-                                    .collection('users')
-                                    .doc(AuthService().currentUser!.uid)
-                                    .snapshots()
-                                    .map((snapshot) {
-                                      List joinedEvents =
-                                          snapshot['listJoinedEvents'] ?? [];
-
-                                      return joinedEvents.firstWhere(
-                                        (e) =>
-                                            e['eventID'].id == widget.eventID,
-                                        orElse: () => {'totalLogHours': 0},
-                                      )['totalLogHours'];
-                                    }),
-                                builder: (logHours) {
-                                  return Text.rich(
-                                    TextSpan(
-                                      children: [
-                                        TextSpan(
-                                          text: logHours.toString(),
-                                          style: TextStyle(
-                                            fontSize: 24,
-                                            fontWeight: FontWeight.bold,
-                                            color: AppColors.textMain,
-                                          ),
-                                        ),
-                                        TextSpan(
-                                          text: ' hrs',
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            color: AppColors.textMuted,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  );
-                                },
-                              ),
-                              SizedBox(height: 4),
-                              Text(
-                                'LOGGED TIME',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  color: AppColors.textMuted,
-                                  fontWeight: FontWeight.w600,
-                                  letterSpacing: 0.5,
-                                ),
-                              ),
-                            ],
+                  if (_approvedLogsStream == null)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _buildStatCard(
+                            icon: Icons.schedule,
+                            iconColor: AppColors.primary,
+                            value: _buildHoursText(0),
+                            label: 'LOGGED TIME',
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Container(
-                          padding: const EdgeInsets.all(16),
-                          decoration: BoxDecoration(
-                            color: AppColors.surface,
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(color: AppColors.gray100),
-                          ),
-                          child: Column(
-                            children: [
-                              Icon(
-                                Icons.check_box_outlined,
-                                color: AppColors.accent,
-                                size: 24,
-                              ),
-                              SizedBox(height: 8),
-                              FirestoreFutureBuilder(
-                                width: 14,
-                                height: 34,
-                                future: FirebaseFirestore.instance
-                                    .collection('volunteerLogs')
-                                    .where(
-                                      'eventID',
-                                      isEqualTo: FirebaseFirestore.instance
-                                          .collection('communityEvents')
-                                          .doc(widget.eventID),
-                                    )
-                                    .where(
-                                      'userID',
-                                      isEqualTo: FirebaseFirestore.instance
-                                          .collection('users')
-                                          .doc(AuthService().currentUser!.uid),
-                                    )
-                                    .where('status', isEqualTo: 'Approved')
-                                    .get()
-                                    .then((snapshot) => snapshot.docs.length),
-                                builder: (count) {
-                                  return Text(
-                                    count.toString(),
-                                    style: TextStyle(
-                                      fontSize: 24,
-                                      fontWeight: FontWeight.bold,
-                                      color: AppColors.textMain,
-                                    ),
-                                  );
-                                },
-                              ),
-                              SizedBox(height: 4),
-                              Text(
-                                'TASKS DONE',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  color: AppColors.textMuted,
-                                  fontWeight: FontWeight.w600,
-                                  letterSpacing: 0.5,
-                                ),
-                              ),
-                            ],
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: _buildStatCard(
+                            icon: Icons.check_box_outlined,
+                            iconColor: AppColors.accent,
+                            value: _buildCountText(0),
+                            label: 'TASKS DONE',
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-
+                      ],
+                    )
+                  else
+                    StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                      stream: _approvedLogsStream,
+                      builder: (context, snapshot) {
+                        final isLoading =
+                            snapshot.connectionState == ConnectionState.waiting;
+                        final docs = snapshot.data?.docs ?? [];
+                        var totalHours = 0;
+                        for (final doc in docs) {
+                          totalHours += asInt(doc.data()['hoursClaimed']);
+                        }
+                        return Row(
+                          children: [
+                            Expanded(
+                              child: _buildStatCard(
+                                icon: Icons.schedule,
+                                iconColor: AppColors.primary,
+                                value: isLoading
+                                    ? _buildStatShimmer()
+                                    : _buildHoursText(totalHours),
+                                label: 'LOGGED TIME',
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: _buildStatCard(
+                                icon: Icons.check_box_outlined,
+                                iconColor: AppColors.accent,
+                                value: isLoading
+                                    ? _buildStatShimmer()
+                                    : _buildCountText(docs.length),
+                                label: 'TASKS DONE',
+                              ),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
                   const SizedBox(height: 24),
-
-                  
                   Row(
                     children: [
                       Expanded(
@@ -326,75 +353,8 @@ class _ViewJoinedProjectPageState extends State<ViewJoinedProjectPage> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 12),
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
-                      
                     ],
                   ),
-
-                  
-                  
-                  
-                  
-                  
-                  
-                  
-                  
-                  
-                  
-
-                  
-                  
-                  
-                  
-                  
-                  
-                  
-                  
-                  
-                  
-                  
-                  
-                  
-                  
-                  
-                  
-                  
-                  
-                  
-                  
-                  
-                  
-                  
-                  
                 ],
               ),
             ),

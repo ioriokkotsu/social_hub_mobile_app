@@ -1,0 +1,956 @@
+rules_version = '2';
+
+// =============================================================================
+// Social Hub v2 — Firestore Security Rules (Hardened Round-4)
+// =============================================================================
+//
+// Prototype rules hardened for Round-4 re-audit with two-sided atomic batch /
+// transaction coupling across enrollments, volunteer roster counts, and hour
+// log approvals. Review and test in the Firestore Emulator before production.
+//
+// IMPORTANT DEPLOYMENT NOTES:
+// - NGO accounts are admin/Console-provisioned (allow create: if false on ngo/).
+// - isNgo() requires ngo/{uid} to exist with isVerified == true. Ensure any
+//   existing demo NGO documents in Firestore have isVerified: true set via
+//   Firebase Console / Admin SDK. Unverified/suspended NGOs are frozen from
+//   updates and hidden from other users.
+// - Volunteer accounts require Firebase Auth email verification before creating
+//   users/{uid} and users_public/{uid} (request.auth.token.email_verified == true).
+// - Donations created by clients are strictly status == 'Pending' pledges in
+//   currency 'MYR'. A server-side Cloud Function / payment webhook using Admin
+//   SDK must verify payment, set donations.status to 'Successful', and
+//   increment communityEvents.amountRaised, users.totalDonated, and
+//   ngo.overallStats.totalRaised.
+// - Event volunteer rosters live in communityEvents/{eventId}/volunteers/{uid}
+//   (private to that volunteer and the owning verified NGO); aggregate public
+//   counts live on communityEvents/{eventId}.volunteersCount (coupled atomically
+//   with volunteers/{uid} create). Legacy listJoinedVolunteers is immutable.
+// - Volunteer/NGO cross-user display reads use users_public/{uid} (non-PII,
+//   verified verbatim against users/{uid}) and verified denormalized snapshots
+//   on volunteerApplication, volunteerLogs, and donations. users/{uid} PII is
+//   strictly owner-only.
+//
+// Assumed Data Model:
+// - users/{uid} (ID: Firebase Auth UID; mutually exclusive with ngo/{uid})
+//     uid: string (required, == doc ID, immutable, 1..128)
+//     email: string (required, == auth.token.email.lower() on create, valid email, immutable, <= 320)
+//     displayName: string (required, 1..100)
+//     fullName: string (optional, 0..150)
+//     occupation: string (required, 1..100)
+//     contactNumber: string (required, 1..30)
+//     profileURL: string (optional, '' or https:// URL with valid domain, <= 2048)
+//     hoursLogged: int (required, 0..100000; == 0 on create; server-only updates)
+//     totalDonated: number (required on create == 0, 0..100000000; server-only updates)
+//     listJoinedEvents: list (required, <= 500; [] on create; server-only updates)
+//     createdAt: timestamp (required, == request.time on create, immutable)
+//     updatedAt: timestamp (optional, == request.time when written, cannot be deleted)
+//
+// - users_public/{uid} (ID: Firebase Auth UID; non-PII mirror of users/{uid})
+//     uid: string (required, == doc ID, immutable, 1..128)
+//     displayName: string (required, 1..100, matches users/{uid})
+//     occupation: string (required, 1..100, matches users/{uid})
+//     profileURL: string (optional, '' or https:// URL, <= 2048, matches users/{uid})
+//     updatedAt: timestamp (optional, == request.time when written, cannot be deleted)
+//
+// - ngo/{uid} (ID: Firebase Auth UID; admin/Console-provisioned only)
+//     uid: string (required, == doc ID, immutable, 1..128)
+//     ngoEmail: string (v2 email; legacy alias: email; valid email, immutable)
+//     email: string (legacy optional; valid email, immutable)
+//     ngoName: string (v2 name; legacy alias: organizationName; 1..150)
+//     organizationName: string (legacy optional; 1..150, immutable)
+//     contactNumber: string (optional, 0..30)
+//     ngoAboutUs: string (optional, 0..3000)
+//     ngoWebsite: string (optional, '' or https:// URL, <= 2048)
+//     isVerified: bool (optional; true required for isNgo(); immutable)
+//     verifiedBy: string (legacy optional; immutable)
+//     overallStats: map (optional; only key allowed: totalRaised number >= 0; immutable)
+//     createdAt: timestamp (required, immutable)
+//     updatedAt: timestamp (optional, == request.time when written, cannot be deleted)
+//
+// - communityEvents/{eventId}
+//     eventTitle: string (required, 1..200; immutable once Completed/Closed/Past)
+//     eventCategory: string (required, allowlist of 5 categories)
+//     eventVenue: string (required, 1..300)
+//     startDate: timestamp (required; immutable once Completed/Closed/Past)
+//     endDate: timestamp (required, >= startDate; immutable once Completed/Closed/Past)
+//     amountTarget: number (required, 0..100000000; immutable once Completed/Closed/Past)
+//     amountRaised: number (required, 0..1000000000; == 0 on create; server-only updates)
+//     eventDescription: string (required, 1..5000)
+//     requiredRoles: list (required, <= 50)
+//     eventImageURL: string (optional, '' or https:// URL, <= 2048)
+//     profileURL: string (legacy read-only alias; forbidden on create, immutable on update)
+//     organizedBy: DocumentReference -> ngo/{uid} (required, immutable)
+//     volunteersCount: int (required on create == 0, 0..100000; coupled +1 on enrollment)
+//     lastEnrolledVolunteerUid: string (optional, '' on create, 0..128; coupled on enrollment)
+//     listJoinedVolunteers: list (legacy read-only, <= 1000; [] on create, immutable on update)
+//     listJoinedVolunteer: list (legacy typo read-only; forbidden on create, immutable on update)
+//     targetVolunteers: int (legacy optional, 0..100000)
+//     status: string (required, 'Active'|'Closing Soon'|'Past'|'Completed'|'Closed'|'Draft';
+//       'Active'|'Draft' on create; cannot transition into 'Draft';
+//       cannot revert Past/Completed/Closed -> Active/Draft/Closing Soon)
+//     createdAt: timestamp (required, == request.time on create, immutable)
+//     updatedAt: timestamp (optional on create; required == request.time on update)
+//
+// - communityEvents/{eventId}/volunteers/{volunteerUid} (private roster record)
+//     userID: DocumentReference -> users/{volunteerUid} (required, immutable)
+//     roleApplied: string (required, 1..100, matches Approved volunteerApplication, immutable)
+//     totalLogHours: int (required, 0..100000; == 0 on create; coupled +hoursClaimed on log approval)
+//     lastApprovedLogId: string (optional, forbidden on create, 1..128; coupled with volunteerLogs)
+//     joinedAt: timestamp (required, == request.time on create, immutable)
+//
+// - volunteerApplication/{appId} (ID: '{eventId}_{userUid}')
+//     ngoID: DocumentReference -> ngo/{uid} (required, immutable, matches verified event.organizedBy)
+//     eventID: DocumentReference -> communityEvents/{eventId} (required, immutable, Active/Closing Soon on create)
+//     userID: DocumentReference -> users/{uid} (required, immutable)
+//     roleApplied: string (required, 1..100; in event.requiredRoles or 'General Volunteer' if empty)
+//     motivationText: string (required, 1..2000)
+//     status: string (required, 'Pending'|'Approved'|'Rejected'; 'Pending' on create)
+//     submittedAt: timestamp (required, == request.time on create, immutable)
+//     applicantName, applicantOccupation, applicantProfileURL, applicantEmail, applicantPhone
+//       (optional, verified verbatim against users/{uid})
+//
+// - volunteerLogs/{logId}
+//     userID: DocumentReference -> users/{uid} (required, immutable; must match Approved volunteerApplication)
+//     eventID: DocumentReference -> communityEvents/{eventId} (required, immutable, Active/Closing Soon on create)
+//     ngoID: DocumentReference -> ngo/{uid} (required, immutable, matches verified event.organizedBy)
+//     hoursClaimed: int (required, 1..500)
+//     taskCompleted: string (required, 1..1000)
+//     logsDate: timestamp (required, <= request.time + 1d, >= startDate - 1d, <= endDate + 1d)
+//     submittedAt: timestamp (required, == request.time on create, immutable)
+//     status: string (required, 'Pending'|'Approved'|'Rejected'; 'Pending' on create)
+//     userName, userAvatar (optional, verified verbatim against users/{uid})
+//
+// - donations/{donationId}
+//     amount: number (required, > 0 && <= 1000000)
+//     currency: string (required, 'MYR')
+//     eventID: DocumentReference -> communityEvents/{eventId} (required, immutable, Active/Closing Soon on create)
+//     ngoID: DocumentReference -> ngo/{uid} (required, immutable, matches verified event.organizedBy)
+//     userID: DocumentReference -> users/{uid} (required, immutable)
+//     status: string (required, 'Pending' on create; 'Pending'|'Successful'|'Failed' in schema; immutable)
+//     createdAt: timestamp (required, == request.time on create, immutable)
+//     donorName, donorAvatar (optional, verified verbatim against users/{uid}, allowing '')
+//
+// - feedPosts/{postId}
+//     contentMessage: string (required, 0..5000; non-empty when imageURL is null/empty)
+//     imageURL: string | null (optional, null or '' or https:// URL, <= 2048)
+//     userID: DocumentReference -> users/{uid} (required, immutable)
+//     createdAt: timestamp (required, == request.time on create, immutable)
+//     likesCount: int (required, >= 0; == 0 on create)
+//     likedBy: list of DocumentReference -> users/{uid} (required, unique, <= 5000; [] on create)
+//
+// - feedPosts/{postId}/comments/{commentId}
+//     commentMessage: string (required, 1..2000)
+//     userID: DocumentReference -> users/{uid} (required, immutable)
+//     createdAt: timestamp (required, == request.time on create, immutable)
+//
+// Access Matrix:
+// - users/{uid}: get: owner; list: none; create: owner (email_verified, lowercased token email match,
+//     no ngo/{uid} before/after, zeroed counters); update: owner (profile + updatedAt only); delete: none
+// - users_public/{uid}: get: volunteer or verified NGO; list: none;
+//     create/update: owner (no ngo/{uid}, matches users/{uid} via getAfter); delete: none
+// - ngo/{uid}: get: owner, or volunteer/verified NGO only if isVerified == true; list: none;
+//     create: none (admin/Console-provisioned); update: verified owner (profile + updatedAt only); delete: none
+// - communityEvents/{eventId}: get/list: non-Draft for volunteer/verified NGO, or Draft for owning verified NGO;
+//     create: verified NGO (self, Active/Draft, amountRaised == 0, volunteersCount == 0, empty roster);
+//     update: owning verified NGO (normal edit with counters/legacy aliases locked, OR coupled +1
+//       volunteersCount + lastEnrolledVolunteerUid on new volunteers/{uid} create);
+//     delete: owning verified NGO only when status == 'Draft', amountRaised == 0, volunteersCount == 0, empty roster
+// - communityEvents/{eventId}/volunteers/{volunteerUid}: get: that volunteer or owning verified NGO;
+//     list: owning verified NGO only; create: owning verified NGO (coupled with Approved app + event +1);
+//     update: owning verified NGO (coupled both ways with Pending -> Approved volunteerLogs/{lastApprovedLogId});
+//     delete: none
+// - volunteerApplication/{appId}: get/list: applicant or target verified NGO;
+//     create: volunteer (appId == eventId_uid, self, verified event/NGO, Active/Closing Soon, valid role,
+//       users/{uid} snapshot match, status == Pending);
+//     update: target verified NGO (Pending -> Approved [requires existsAfter volunteers/{uid}] | Rejected); delete: none
+// - volunteerLogs/{logId}: get/list: owner or target verified NGO;
+//     create: volunteer (self, Approved matching volunteerApplication, verified event/NGO, Active/Closing Soon,
+//       hours 1..500, logsDate bounds, users/{uid} snapshot match, status == Pending);
+//     update: target verified NGO (Pending -> Approved [requires volunteers/{uid}.lastApprovedLogId == logId] | Rejected);
+//     delete: none
+// - donations/{donationId}: get/list: donor or target verified NGO;
+//     create: volunteer (self, verified event/NGO, Active/Closing Soon, MYR, 0 < amount <= 1000000,
+//       users/{uid} snapshot match, status == Pending); update/delete: none
+// - feedPosts/{postId}: get/list: volunteer or verified NGO; create: volunteer (zero likes, content or image);
+//     update: post owner (contentMessage/imageURL) or volunteer (atomic self-like/unlike); delete: post owner
+// - feedPosts/{postId}/comments/{commentId}: get/list: volunteer or verified NGO;
+//     create: volunteer (parent exists, self); update: none; delete: comment author or parent post owner (if exists)
+//
+// Remaining Server-Side Note:
+// - Payment settlement (donations.status -> 'Successful' and aggregate totals
+//   amountRaised / totalDonated / overallStats.totalRaised / users.hoursLogged)
+//   must be performed by Cloud Functions / Admin SDK.
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // -------------------------------------------------------------------------
+    // Core Auth & Ownership Helpers
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isUser() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && !exists(/databases/$(database)/documents/ngo/$(request.auth.uid));
+    }
+
+    function isNgo() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/ngo/$(request.auth.uid))
+        && get(/databases/$(database)/documents/ngo/$(request.auth.uid)).data.get('isVerified', false) == true;
+    }
+
+    function isRefToMe(ref, col) {
+      return isSignedIn()
+        && ref is path
+        && ref == /databases/$(database)/documents/$(col)/$(request.auth.uid);
+    }
+
+    // Verifies ref has exactly 5 path segments:
+    // /databases/{database}/documents/{col}/{docId}
+    function isExactTopLevelRef(ref, col) {
+      return ref is path
+        && ref[0] == 'databases'
+        && ref[1] == database
+        && ref[2] == 'documents'
+        && ref[3] == col
+        && ref[4] is string
+        && ref[4].size() > 0
+        && ref == /databases/$(database)/documents/$(col)/$(ref[4]);
+    }
+
+    // Verifies eventRef points to an existing top-level communityEvents doc,
+    // ngoRef points to an existing verified top-level ngo doc, and
+    // event.organizedBy == ngoRef.
+    function isValidEventNgoPair(eventRef, ngoRef) {
+      return isExactTopLevelRef(eventRef, 'communityEvents')
+        && isExactTopLevelRef(ngoRef, 'ngo')
+        && exists(eventRef)
+        && exists(ngoRef)
+        && get(ngoRef).data.get('isVerified', false) == true
+        && get(eventRef).data.get('organizedBy', null) == ngoRef;
+    }
+
+    function isOwnPendingAppId(appId) {
+      let suffix = '_' + request.auth.uid;
+      return appId is string
+        && appId.size() > suffix.size()
+        && appId[appId.size() - suffix.size() : appId.size()] == suffix;
+    }
+
+    // -------------------------------------------------------------------------
+    // Common Schema & Diff Helpers
+    // -------------------------------------------------------------------------
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function affectedOnly(fields) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    }
+
+    function updatedAtPreservedAndFresh() {
+      return (!('updatedAt' in resource.data) || 'updatedAt' in request.resource.data)
+        && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt == request.time);
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() > 0
+        && email.size() <= 320
+        && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}$");
+    }
+
+    function isValidUrl(url) {
+      return url is string
+        && url.size() <= 2048
+        && url.matches("^https://[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}(/[^\\s]*)?$");
+    }
+
+    function isValidOptionalUrl(url) {
+      return url == '' || isValidUrl(url);
+    }
+
+    function isNonNegNumber(val) {
+      return val is number && val >= 0;
+    }
+
+    function isPosNumber(val) {
+      return val is number && val > 0;
+    }
+
+    function isNonNegInt(val) {
+      return val is int && val >= 0;
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // -------------------------------------------------------------------------
+    // Per-Collection Validators
+    // -------------------------------------------------------------------------
+    function isValidUser(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'occupation', 'contactNumber',
+          'hoursLogged', 'listJoinedEvents', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'fullName', 'occupation',
+          'contactNumber', 'profileURL', 'hoursLogged', 'totalDonated',
+          'listJoinedEvents', 'createdAt', 'updatedAt'
+        ])
+        && isBoundedString(data.uid, 1, 128)
+        && isValidEmail(data.email)
+        && isBoundedString(data.displayName, 1, 100)
+        && (!('fullName' in data) || isBoundedString(data.fullName, 0, 150))
+        && isBoundedString(data.occupation, 1, 100)
+        && isBoundedString(data.contactNumber, 1, 30)
+        && (!('profileURL' in data) || isValidOptionalUrl(data.profileURL))
+        && isNonNegInt(data.hoursLogged)
+        && data.hoursLogged <= 100000
+        && (!('totalDonated' in data) || (isNonNegNumber(data.totalDonated) && data.totalDonated <= 100000000))
+        && data.listJoinedEvents is list
+        && data.listJoinedEvents.size() <= 500
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidUserPublic(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'occupation'])
+        && data.keys().hasOnly(['uid', 'displayName', 'occupation', 'profileURL', 'updatedAt'])
+        && isBoundedString(data.uid, 1, 128)
+        && isBoundedString(data.displayName, 1, 100)
+        && isBoundedString(data.occupation, 1, 100)
+        && (!('profileURL' in data) || isValidOptionalUrl(data.profileURL))
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function matchesPrivateUserAfter(uid, data) {
+      let u = getAfter(/databases/$(database)/documents/users/$(uid)).data;
+      return data.displayName == u.get('displayName', '')
+        && data.occupation == u.get('occupation', '')
+        && data.get('profileURL', '') == u.get('profileURL', '');
+    }
+
+    function isValidNgo(data) {
+      return data.keys().hasAll(['uid', 'createdAt'])
+        && data.keys().hasOnly([
+          'uid', 'ngoEmail', 'email', 'ngoName', 'organizationName',
+          'contactNumber', 'ngoAboutUs', 'ngoWebsite', 'isVerified',
+          'verifiedBy', 'overallStats', 'createdAt', 'updatedAt'
+        ])
+        && isBoundedString(data.uid, 1, 128)
+        && ('ngoEmail' in data || 'email' in data)
+        && (!('ngoEmail' in data) || isValidEmail(data.ngoEmail))
+        && (!('email' in data) || isValidEmail(data.email))
+        && ('ngoName' in data || 'organizationName' in data)
+        && (!('ngoName' in data) || isBoundedString(data.ngoName, 1, 150))
+        && (!('organizationName' in data) || isBoundedString(data.organizationName, 1, 150))
+        && (!('contactNumber' in data) || isBoundedString(data.contactNumber, 0, 30))
+        && (!('ngoAboutUs' in data) || isBoundedString(data.ngoAboutUs, 0, 3000))
+        && (!('ngoWebsite' in data) || isValidOptionalUrl(data.ngoWebsite))
+        && (!('isVerified' in data) || data.isVerified is bool)
+        && (!('verifiedBy' in data) || isBoundedString(data.verifiedBy, 0, 100))
+        && (!('overallStats' in data) || (
+          data.overallStats is map
+          && data.overallStats.keys().hasOnly(['totalRaised'])
+          && (!('totalRaised' in data.overallStats)
+            || (isNonNegNumber(data.overallStats.totalRaised)
+              && data.overallStats.totalRaised <= 1000000000))
+        ))
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidEventCategory(category) {
+      return category in [
+        'Technology',
+        'Education',
+        'Healthcare',
+        'Environment',
+        'Community Welfare'
+      ];
+    }
+
+    function isValidEventStatusTransition() {
+      let prev = resource.data.get('status', '');
+      let next = request.resource.data.status;
+      return next == prev
+        || (
+          next != 'Draft'
+          && !(prev in ['Completed', 'Closed', 'Past'] && next in ['Active', 'Draft', 'Closing Soon'])
+        );
+    }
+
+    function completedEventFieldsUnchanged() {
+      return !(resource.data.get('status', '') in ['Completed', 'Closed', 'Past'])
+        || areImmutableFieldsUnchanged(['eventTitle', 'startDate', 'endDate', 'amountTarget']);
+    }
+
+    function isValidEnrollmentEventUpdate(eventId) {
+      let vUid = request.resource.data.get('lastEnrolledVolunteerUid', '');
+      let volPath = /databases/$(database)/documents/communityEvents/$(eventId)/volunteers/$(vUid);
+      return affectedOnly(['volunteersCount', 'lastEnrolledVolunteerUid', 'updatedAt'])
+        && vUid is string
+        && vUid.size() > 0
+        && !exists(volPath)
+        && existsAfter(volPath)
+        && ('volunteersCount' in request.resource.data)
+        && request.resource.data.volunteersCount == resource.data.get('volunteersCount', 0) + 1;
+    }
+
+    function isValidEvent(data) {
+      return data.keys().hasAll([
+          'eventTitle', 'eventCategory', 'eventVenue', 'startDate', 'endDate',
+          'amountTarget', 'amountRaised', 'eventDescription', 'requiredRoles',
+          'organizedBy', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'eventTitle', 'eventCategory', 'eventVenue', 'startDate', 'endDate',
+          'amountTarget', 'amountRaised', 'eventDescription', 'requiredRoles',
+          'eventImageURL', 'profileURL', 'organizedBy', 'volunteersCount',
+          'lastEnrolledVolunteerUid', 'listJoinedVolunteers',
+          'listJoinedVolunteer', 'targetVolunteers', 'status', 'createdAt',
+          'updatedAt'
+        ])
+        && isBoundedString(data.eventTitle, 1, 200)
+        && isValidEventCategory(data.eventCategory)
+        && isBoundedString(data.eventVenue, 1, 300)
+        && data.startDate is timestamp
+        && data.endDate is timestamp
+        && data.endDate >= data.startDate
+        && isNonNegNumber(data.amountTarget)
+        && data.amountTarget <= 100000000
+        && isNonNegNumber(data.amountRaised)
+        && data.amountRaised <= 1000000000
+        && isBoundedString(data.eventDescription, 1, 5000)
+        && data.requiredRoles is list
+        && data.requiredRoles.size() <= 50
+        && (!('eventImageURL' in data) || isValidOptionalUrl(data.eventImageURL))
+        && (!('profileURL' in data) || isValidOptionalUrl(data.profileURL))
+        && data.organizedBy is path
+        && (!('volunteersCount' in data) || (
+          isNonNegInt(data.volunteersCount) && data.volunteersCount <= 100000
+        ))
+        && (!('lastEnrolledVolunteerUid' in data) || isBoundedString(data.lastEnrolledVolunteerUid, 0, 128))
+        && (!('listJoinedVolunteers' in data) || (
+          data.listJoinedVolunteers is list
+          && data.listJoinedVolunteers.size() <= 1000
+        ))
+        && (!('listJoinedVolunteer' in data) || (
+          data.listJoinedVolunteer is list
+          && data.listJoinedVolunteer.size() <= 1000
+        ))
+        && (!('targetVolunteers' in data) || (
+          isNonNegInt(data.targetVolunteers) && data.targetVolunteers <= 100000
+        ))
+        && data.status in ['Active', 'Closing Soon', 'Past', 'Completed', 'Closed', 'Draft']
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidEventVolunteer(data) {
+      return data.keys().hasAll(['userID', 'roleApplied', 'totalLogHours', 'joinedAt'])
+        && data.keys().hasOnly(['userID', 'roleApplied', 'totalLogHours', 'lastApprovedLogId', 'joinedAt'])
+        && data.userID is path
+        && isBoundedString(data.roleApplied, 1, 100)
+        && isNonNegInt(data.totalLogHours)
+        && data.totalLogHours <= 100000
+        && (!('lastApprovedLogId' in data) || isBoundedString(data.lastApprovedLogId, 1, 128))
+        && data.joinedAt is timestamp;
+    }
+
+    function matchesApprovedAppAndEvent(eventId, volunteerUid, eventPath, appPath) {
+      let appAfter = getAfter(appPath).data;
+      return appAfter.get('status', '') == 'Approved'
+        && appAfter.get('eventID', null) == eventPath
+        && appAfter.get('userID', null) == /databases/$(database)/documents/users/$(volunteerUid)
+        && appAfter.get('ngoID', null) == /databases/$(database)/documents/ngo/$(request.auth.uid)
+        && request.resource.data.roleApplied == appAfter.get('roleApplied', '')
+        && getAfter(eventPath).data.get('lastEnrolledVolunteerUid', '') == volunteerUid
+        && getAfter(eventPath).data.get('volunteersCount', 0) == get(eventPath).data.get('volunteersCount', 0) + 1;
+    }
+
+    function isValidVolunteerCreate(eventId, volunteerUid) {
+      let eventPath = /databases/$(database)/documents/communityEvents/$(eventId);
+      let appPath = /databases/$(database)/documents/volunteerApplication/$(eventId + '_' + volunteerUid);
+      return exists(eventPath)
+        && isRefToMe(get(eventPath).data.get('organizedBy', null), 'ngo')
+        && existsAfter(appPath)
+        && isValidEventVolunteer(request.resource.data)
+        && !('lastApprovedLogId' in request.resource.data)
+        && request.resource.data.userID == /databases/$(database)/documents/users/$(volunteerUid)
+        && request.resource.data.totalLogHours == 0
+        && request.resource.data.joinedAt == request.time
+        && matchesApprovedAppAndEvent(eventId, volunteerUid, eventPath, appPath);
+    }
+
+    function matchesApprovedLogUpdate(eventPath, volunteerUid, logPath) {
+      return get(logPath).data.get('status', '') == 'Pending'
+        && getAfter(logPath).data.get('status', '') == 'Approved'
+        && get(logPath).data.get('eventID', null) == eventPath
+        && get(logPath).data.get('userID', null) == /databases/$(database)/documents/users/$(volunteerUid)
+        && get(logPath).data.get('ngoID', null) == /databases/$(database)/documents/ngo/$(request.auth.uid)
+        && request.resource.data.totalLogHours == resource.data.get('totalLogHours', 0) + get(logPath).data.get('hoursClaimed', -1)
+        && request.resource.data.totalLogHours <= 100000;
+    }
+
+    function isValidVolunteerHoursUpdate(eventId, volunteerUid) {
+      let eventPath = /databases/$(database)/documents/communityEvents/$(eventId);
+      let logId = request.resource.data.get('lastApprovedLogId', '');
+      let logPath = /databases/$(database)/documents/volunteerLogs/$(logId);
+      return exists(eventPath)
+        && isRefToMe(get(eventPath).data.get('organizedBy', null), 'ngo')
+        && isValidEventVolunteer(request.resource.data)
+        && affectedOnly(['totalLogHours', 'lastApprovedLogId'])
+        && logId is string
+        && logId.size() > 0
+        && exists(logPath)
+        && matchesApprovedLogUpdate(eventPath, volunteerUid, logPath);
+    }
+
+    function isValidVolunteerApplication(data) {
+      return data.keys().hasAll([
+          'ngoID', 'eventID', 'userID', 'roleApplied',
+          'motivationText', 'status', 'submittedAt'
+        ])
+        && data.keys().hasOnly([
+          'ngoID', 'eventID', 'userID', 'roleApplied',
+          'motivationText', 'status', 'submittedAt',
+          'applicantName', 'applicantOccupation', 'applicantProfileURL',
+          'applicantEmail', 'applicantPhone'
+        ])
+        && data.ngoID is path
+        && data.eventID is path
+        && data.userID is path
+        && isBoundedString(data.roleApplied, 1, 100)
+        && isBoundedString(data.motivationText, 1, 2000)
+        && data.status in ['Pending', 'Approved', 'Rejected']
+        && data.submittedAt is timestamp
+        && (!('applicantName' in data) || isBoundedString(data.applicantName, 0, 100))
+        && (!('applicantOccupation' in data) || isBoundedString(data.applicantOccupation, 0, 100))
+        && (!('applicantProfileURL' in data) || isValidOptionalUrl(data.applicantProfileURL))
+        && (!('applicantEmail' in data) || data.applicantEmail == '' || isValidEmail(data.applicantEmail))
+        && (!('applicantPhone' in data) || isBoundedString(data.applicantPhone, 0, 30));
+    }
+
+    function isValidAppliedRole(eventRef, role) {
+      let roles = get(eventRef).data.get('requiredRoles', []);
+      return (roles.size() == 0 && role == 'General Volunteer')
+        || (roles.size() > 0 && role in roles);
+    }
+
+    function matchesApplicantProfile(data) {
+      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return (!('applicantName' in data) || data.applicantName == u.get('displayName', ''))
+        && (!('applicantOccupation' in data) || data.applicantOccupation == u.get('occupation', ''))
+        && (!('applicantProfileURL' in data) || data.applicantProfileURL == u.get('profileURL', ''))
+        && (!('applicantEmail' in data) || data.applicantEmail == u.get('email', ''))
+        && (!('applicantPhone' in data) || data.applicantPhone == u.get('contactNumber', ''));
+    }
+
+    function isValidVolunteerLog(data) {
+      return data.keys().hasAll([
+          'userID', 'eventID', 'ngoID', 'hoursClaimed',
+          'taskCompleted', 'logsDate', 'submittedAt', 'status'
+        ])
+        && data.keys().hasOnly([
+          'userID', 'eventID', 'ngoID', 'hoursClaimed',
+          'taskCompleted', 'logsDate', 'submittedAt', 'status',
+          'userName', 'userAvatar'
+        ])
+        && data.userID is path
+        && data.eventID is path
+        && data.ngoID is path
+        && data.hoursClaimed is int
+        && data.hoursClaimed > 0
+        && data.hoursClaimed <= 500
+        && isBoundedString(data.taskCompleted, 1, 1000)
+        && data.logsDate is timestamp
+        && data.submittedAt is timestamp
+        && data.status in ['Pending', 'Approved', 'Rejected']
+        && (!('userName' in data) || isBoundedString(data.userName, 0, 100))
+        && (!('userAvatar' in data) || isValidOptionalUrl(data.userAvatar));
+    }
+
+    function matchesApprovedApplication(appPath, data) {
+      let app = get(appPath).data;
+      return app.get('status', '') == 'Approved'
+        && app.get('userID', null) == data.userID
+        && app.get('eventID', null) == data.eventID
+        && app.get('ngoID', null) == data.ngoID;
+    }
+
+    function isEnrolledWithMatchingApp(data) {
+      let appPath = /databases/$(database)/documents/volunteerApplication/$(data.eventID[4] + '_' + request.auth.uid);
+      return exists(appPath) && matchesApprovedApplication(appPath, data);
+    }
+
+    function matchesLogUserProfile(data) {
+      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return (!('userName' in data) || data.userName == u.get('displayName', ''))
+        && (!('userAvatar' in data) || data.userAvatar == u.get('profileURL', ''));
+    }
+
+    function isValidDonation(data) {
+      return data.keys().hasAll([
+          'amount', 'currency', 'eventID', 'ngoID', 'userID', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'amount', 'currency', 'eventID', 'ngoID', 'userID', 'status', 'createdAt',
+          'donorName', 'donorAvatar'
+        ])
+        && isPosNumber(data.amount)
+        && data.amount <= 1000000
+        && data.currency == 'MYR'
+        && data.eventID is path
+        && data.ngoID is path
+        && data.userID is path
+        && data.status in ['Pending', 'Successful', 'Failed']
+        && data.createdAt is timestamp
+        && (!('donorName' in data) || isBoundedString(data.donorName, 0, 100))
+        && (!('donorAvatar' in data) || isValidOptionalUrl(data.donorAvatar));
+    }
+
+    function matchesDonorProfile(data) {
+      let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return (!('donorName' in data) || data.donorName == u.get('displayName', '') || data.donorName == '')
+        && (!('donorAvatar' in data) || data.donorAvatar == u.get('profileURL', '') || data.donorAvatar == '');
+    }
+
+    function hasContentOrImage(data) {
+      return (data.contentMessage is string && data.contentMessage.size() > 0)
+        || ('imageURL' in data && data.imageURL is string && data.imageURL.size() > 0);
+    }
+
+    function isValidFeedPost(data) {
+      return data.keys().hasAll([
+          'contentMessage', 'userID', 'createdAt', 'likesCount', 'likedBy'
+        ])
+        && data.keys().hasOnly([
+          'contentMessage', 'imageURL', 'userID', 'createdAt', 'likesCount', 'likedBy'
+        ])
+        && isBoundedString(data.contentMessage, 0, 5000)
+        && (!('imageURL' in data) || data.imageURL == null || isValidOptionalUrl(data.imageURL))
+        && hasContentOrImage(data)
+        && data.userID is path
+        && data.createdAt is timestamp
+        && isNonNegInt(data.likesCount)
+        && data.likedBy is list
+        && data.likedBy.size() <= 5000
+        && data.likedBy.size() == data.likedBy.toSet().size();
+    }
+
+    function isValidLikeToggleChecked() {
+      let me = /databases/$(database)/documents/users/$(request.auth.uid);
+      let prevList = resource.data.likedBy;
+      let nextList = request.resource.data.likedBy;
+      let prevCount = resource.data.likesCount;
+      let nextCount = request.resource.data.likesCount;
+      return affectedOnly(['likedBy', 'likesCount'])
+        && nextList is list
+        && nextList.size() <= 5000
+        && nextList.size() == nextList.toSet().size()
+        && nextCount is int
+        && nextCount >= 0
+        && (
+          (!(me in prevList)
+            && nextList.size() == prevList.size() + 1
+            && nextList.toSet() == prevList.toSet().union([me].toSet())
+            && nextCount == prevCount + 1)
+          ||
+          ((me in prevList)
+            && nextList.size() == prevList.size() - 1
+            && nextList.toSet() == prevList.toSet().difference([me].toSet())
+            && nextCount == prevCount - 1)
+        );
+    }
+
+    function isValidLikeToggle() {
+      return 'likedBy' in resource.data
+        && 'likesCount' in resource.data
+        && resource.data.likedBy is list
+        && resource.data.likesCount is int
+        && isValidLikeToggleChecked();
+    }
+
+    function isValidComment(data) {
+      return data.keys().hasAll(['commentMessage', 'userID', 'createdAt'])
+        && data.keys().hasOnly(['commentMessage', 'userID', 'createdAt'])
+        && isBoundedString(data.commentMessage, 1, 2000)
+        && data.userID is path
+        && data.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
+    // users/{uid}: Private volunteer account & PII (strictly owner-only)
+    match /users/{uid} {
+      allow get: if isOwner(uid);
+      allow list: if false;
+      allow create: if isOwner(uid)
+        && request.auth.token.email_verified == true
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && !exists(/databases/$(database)/documents/ngo/$(uid))
+        && !existsAfter(/databases/$(database)/documents/ngo/$(uid))
+        && isValidUser(request.resource.data)
+        && request.resource.data.uid == uid
+        && request.resource.data.email == request.auth.token.email.lower()
+        && request.resource.data.hoursLogged == 0
+        && ('totalDonated' in request.resource.data)
+        && request.resource.data.totalDonated == 0
+        && request.resource.data.listJoinedEvents.size() == 0
+        && request.resource.data.createdAt == request.time
+        && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt == request.time);
+      allow update: if isOwner(uid)
+        && isValidUser(request.resource.data)
+        && affectedOnly(['displayName', 'fullName', 'contactNumber', 'occupation', 'profileURL', 'updatedAt'])
+        && updatedAtPreservedAndFresh();
+      allow delete: if false;
+    }
+
+    // users_public/{uid}: Non-PII public profile mirror synchronized with users/{uid}
+    match /users_public/{uid} {
+      allow get: if isUser() || isNgo();
+      allow list: if false;
+      allow create: if isOwner(uid)
+        && !exists(/databases/$(database)/documents/ngo/$(uid))
+        && existsAfter(/databases/$(database)/documents/users/$(uid))
+        && isValidUserPublic(request.resource.data)
+        && request.resource.data.uid == uid
+        && matchesPrivateUserAfter(uid, request.resource.data)
+        && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt == request.time);
+      allow update: if isOwner(uid)
+        && !exists(/databases/$(database)/documents/ngo/$(uid))
+        && existsAfter(/databases/$(database)/documents/users/$(uid))
+        && isValidUserPublic(request.resource.data)
+        && affectedOnly(['displayName', 'occupation', 'profileURL', 'updatedAt'])
+        && matchesPrivateUserAfter(uid, request.resource.data)
+        && updatedAtPreservedAndFresh();
+      allow delete: if false;
+    }
+
+    // ngo/{uid}: Admin/Console-provisioned NGO organizations
+    // Unverified/suspended NGOs are hidden from other users and frozen from updates.
+    match /ngo/{uid} {
+      allow get: if isOwner(uid)
+        || ((isUser() || isNgo()) && resource.data.get('isVerified', false) == true);
+      allow list: if false;
+      allow create: if false;
+      allow update: if isOwner(uid)
+        && isNgo()
+        && isValidNgo(request.resource.data)
+        && affectedOnly(['ngoName', 'ngoAboutUs', 'ngoWebsite', 'contactNumber', 'updatedAt'])
+        && updatedAtPreservedAndFresh();
+      allow delete: if false;
+    }
+
+    // communityEvents/{eventId}: Non-Draft events visible to volunteers & verified NGOs;
+    // Drafts visible only to the organizing verified NGO.
+    // Split get/list so list uses direct field checks compatible with query analysis.
+    match /communityEvents/{eventId} {
+      allow get: if ((isUser() || isNgo()) && resource.data.get('status', '') != 'Draft')
+        || (isNgo() && isRefToMe(resource.data.get('organizedBy', null), 'ngo'));
+      allow list: if ((isUser() || isNgo()) && resource.data.status != 'Draft')
+        || (isNgo() && isRefToMe(resource.data.organizedBy, 'ngo'));
+      allow create: if isNgo()
+        && isValidEvent(request.resource.data)
+        && isRefToMe(request.resource.data.organizedBy, 'ngo')
+        && request.resource.data.amountRaised == 0
+        && ('volunteersCount' in request.resource.data)
+        && request.resource.data.volunteersCount == 0
+        && (!('lastEnrolledVolunteerUid' in request.resource.data)
+          || request.resource.data.lastEnrolledVolunteerUid == '')
+        && request.resource.data.status in ['Active', 'Draft']
+        && !('listJoinedVolunteer' in request.resource.data)
+        && !('profileURL' in request.resource.data)
+        && request.resource.data.get('listJoinedVolunteers', []).size() == 0
+        && request.resource.data.createdAt == request.time
+        && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt == request.time);
+      allow update: if isNgo()
+        && isRefToMe(resource.data.get('organizedBy', null), 'ngo')
+        && isValidEvent(request.resource.data)
+        && ('updatedAt' in request.resource.data)
+        && request.resource.data.updatedAt == request.time
+        && (
+          // Branch A: Normal event metadata/status edits (counters & legacy aliases locked)
+          (areImmutableFieldsUnchanged([
+              'organizedBy', 'createdAt', 'amountRaised',
+              'volunteersCount', 'lastEnrolledVolunteerUid',
+              'listJoinedVolunteers', 'listJoinedVolunteer', 'profileURL'
+            ])
+            && isValidEventStatusTransition()
+            && completedEventFieldsUnchanged())
+          // Branch B: Coupled +1 enrollment update paired with volunteers/{uid} create
+          || isValidEnrollmentEventUpdate(eventId)
+        );
+      allow delete: if isNgo()
+        && isRefToMe(resource.data.get('organizedBy', null), 'ngo')
+        && resource.data.get('status', '') == 'Draft'
+        && ('amountRaised' in resource.data)
+        && resource.data.amountRaised == 0
+        && resource.data.get('volunteersCount', 0) == 0
+        && resource.data.get('listJoinedVolunteers', []).size() == 0;
+
+      // communityEvents/{eventId}/volunteers/{volunteerUid}: Private roster record
+      // Volunteer may get own entry; owning verified NGO may get/list roster.
+      match /volunteers/{volunteerUid} {
+        allow get: if (isOwner(volunteerUid) && isUser())
+          || (isNgo()
+            && exists(/databases/$(database)/documents/communityEvents/$(eventId))
+            && isRefToMe(get(/databases/$(database)/documents/communityEvents/$(eventId)).data.get('organizedBy', null), 'ngo'));
+        allow list: if isNgo()
+          && exists(/databases/$(database)/documents/communityEvents/$(eventId))
+          && isRefToMe(get(/databases/$(database)/documents/communityEvents/$(eventId)).data.get('organizedBy', null), 'ngo');
+        allow create: if isNgo() && isValidVolunteerCreate(eventId, volunteerUid);
+        allow update: if isNgo() && isValidVolunteerHoursUpdate(eventId, volunteerUid);
+        allow delete: if false;
+      }
+    }
+
+    // volunteerApplication/{appId}: Applicant volunteer & target verified NGO only
+    // Deterministic doc ID ({eventId}_{userUid}) prevents duplicate applications.
+    match /volunteerApplication/{appId} {
+      allow get: if (resource == null && isUser() && isOwnPendingAppId(appId))
+        || (resource != null && (
+          (isUser() && isRefToMe(resource.data.get('userID', null), 'users'))
+          || (isNgo() && isRefToMe(resource.data.get('ngoID', null), 'ngo'))
+        ));
+      allow list: if (isUser() && isRefToMe(resource.data.userID, 'users'))
+        || (isNgo() && isRefToMe(resource.data.ngoID, 'ngo'));
+      allow create: if isUser()
+        && isValidVolunteerApplication(request.resource.data)
+        && isRefToMe(request.resource.data.userID, 'users')
+        && isValidEventNgoPair(request.resource.data.eventID, request.resource.data.ngoID)
+        && appId == request.resource.data.eventID[4] + '_' + request.auth.uid
+        && get(request.resource.data.eventID).data.get('status', '') in ['Active', 'Closing Soon']
+        && isValidAppliedRole(request.resource.data.eventID, request.resource.data.roleApplied)
+        && matchesApplicantProfile(request.resource.data)
+        && request.resource.data.status == 'Pending'
+        && request.resource.data.submittedAt == request.time;
+      allow update: if isNgo()
+        && isRefToMe(resource.data.get('ngoID', null), 'ngo')
+        && isValidVolunteerApplication(request.resource.data)
+        && affectedOnly(['status'])
+        && resource.data.get('status', '') == 'Pending'
+        && request.resource.data.status in ['Approved', 'Rejected']
+        && (
+          request.resource.data.status == 'Rejected'
+          || (
+            isExactTopLevelRef(resource.data.get('eventID', null), 'communityEvents')
+            && isExactTopLevelRef(resource.data.get('userID', null), 'users')
+            && existsAfter(/databases/$(database)/documents/communityEvents/$(resource.data.eventID[4])/volunteers/$(resource.data.userID[4]))
+          )
+        );
+      allow delete: if false;
+    }
+
+    // volunteerLogs/{logId}: Owner volunteer & target verified NGO only
+    // Requires an Approved deterministic volunteerApplication({eventId}_{uid})
+    // with exact matching userID/eventID/ngoID fields.
+    match /volunteerLogs/{logId} {
+      allow get, list: if (isUser() && isRefToMe(resource.data.userID, 'users'))
+        || (isNgo() && isRefToMe(resource.data.ngoID, 'ngo'));
+      allow create: if isUser()
+        && isValidVolunteerLog(request.resource.data)
+        && isRefToMe(request.resource.data.userID, 'users')
+        && isValidEventNgoPair(request.resource.data.eventID, request.resource.data.ngoID)
+        && isEnrolledWithMatchingApp(request.resource.data)
+        && get(request.resource.data.eventID).data.get('status', '') in ['Active', 'Closing Soon']
+        && matchesLogUserProfile(request.resource.data)
+        && request.resource.data.status == 'Pending'
+        && request.resource.data.submittedAt == request.time
+        && request.resource.data.logsDate <= request.time + duration.value(1, 'd')
+        && (!('startDate' in get(request.resource.data.eventID).data)
+          || request.resource.data.logsDate >= get(request.resource.data.eventID).data.startDate - duration.value(1, 'd'))
+        && (!('endDate' in get(request.resource.data.eventID).data)
+          || request.resource.data.logsDate <= get(request.resource.data.eventID).data.endDate + duration.value(1, 'd'));
+      allow update: if isNgo()
+        && isRefToMe(resource.data.get('ngoID', null), 'ngo')
+        && isValidVolunteerLog(request.resource.data)
+        && affectedOnly(['status'])
+        && resource.data.get('status', '') == 'Pending'
+        && request.resource.data.status in ['Approved', 'Rejected']
+        && (
+          request.resource.data.status == 'Rejected'
+          || (
+            isExactTopLevelRef(resource.data.get('eventID', null), 'communityEvents')
+            && isExactTopLevelRef(resource.data.get('userID', null), 'users')
+            && existsAfter(/databases/$(database)/documents/communityEvents/$(resource.data.eventID[4])/volunteers/$(resource.data.userID[4]))
+            && getAfter(/databases/$(database)/documents/communityEvents/$(resource.data.eventID[4])/volunteers/$(resource.data.userID[4])).data.get('lastApprovedLogId', '') == logId
+          )
+        );
+      allow delete: if false;
+    }
+
+    // donations/{donationId}: Immutable pledge ledger (donor & target verified NGO only)
+    // Clients can only create Pending MYR pledges; server-side payment webhook sets
+    // Successful and updates aggregate totals via Admin SDK.
+    match /donations/{donationId} {
+      allow get, list: if (isUser() && isRefToMe(resource.data.userID, 'users'))
+        || (isNgo() && isRefToMe(resource.data.ngoID, 'ngo'));
+      allow create: if isUser()
+        && isValidDonation(request.resource.data)
+        && isRefToMe(request.resource.data.userID, 'users')
+        && isValidEventNgoPair(request.resource.data.eventID, request.resource.data.ngoID)
+        && get(request.resource.data.eventID).data.get('status', '') in ['Active', 'Closing Soon']
+        && matchesDonorProfile(request.resource.data)
+        && request.resource.data.status == 'Pending'
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // feedPosts/{postId}: Community feed posts
+    match /feedPosts/{postId} {
+      allow get, list: if isUser() || isNgo();
+      allow create: if isUser()
+        && isValidFeedPost(request.resource.data)
+        && isRefToMe(request.resource.data.userID, 'users')
+        && request.resource.data.likesCount == 0
+        && request.resource.data.likedBy.size() == 0
+        && request.resource.data.likesCount == request.resource.data.likedBy.size()
+        && request.resource.data.createdAt == request.time;
+      allow update: if isUser() && isValidFeedPost(request.resource.data) && (
+        (isRefToMe(resource.data.get('userID', null), 'users')
+          && affectedOnly(['contentMessage', 'imageURL']))
+        || isValidLikeToggle()
+      );
+      allow delete: if isUser() && isRefToMe(resource.data.get('userID', null), 'users');
+
+      // feedPosts/{postId}/comments/{commentId}: Post comments
+      match /comments/{commentId} {
+        allow get, list: if isUser() || isNgo();
+        allow create: if isUser()
+          && exists(/databases/$(database)/documents/feedPosts/$(postId))
+          && isValidComment(request.resource.data)
+          && isRefToMe(request.resource.data.userID, 'users')
+          && request.resource.data.createdAt == request.time;
+        allow update: if false;
+        allow delete: if isUser() && (
+          isRefToMe(resource.data.get('userID', null), 'users')
+          || (
+            exists(/databases/$(database)/documents/feedPosts/$(postId))
+            && isRefToMe(get(/databases/$(database)/documents/feedPosts/$(postId)).data.get('userID', null), 'users')
+          )
+        );
+      }
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,11 +1,14 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import 'package:social_hub/services/auth_service.dart';
 import 'package:social_hub/services/future_builder.dart';
 import 'package:social_hub/services/upload_cloudinary.dart';
 import 'package:social_hub/theme/theme.dart';
+import 'package:social_hub/utils/firestore_helpers.dart';
+import 'package:social_hub/widgets/safe_network_image.dart';
 
 class EditEventPage extends StatefulWidget {
   const EditEventPage({super.key, required this.eventID});
@@ -23,17 +26,49 @@ class _EditEventPageState extends State<EditEventPage> {
   final TextEditingController _descriptionController = TextEditingController();
   final TextEditingController _roleController = TextEditingController();
 
-  final List<String> _categoryOptions = const ['Technology', 'Education', 'Healthcare', 'Environment','Community Welfare'];
+  final List<String> _categoryOptions = const [
+    'Technology',
+    'Education',
+    'Healthcare',
+    'Environment',
+    'Community Welfare',
+  ];
 
+  late final Future<Map<String, dynamic>?> _eventFuture;
   bool _isInitialized = false;
   bool _isSaving = false;
   bool _isUploadingImage = false;
 
+  String _eventStatus = '';
   String? _selectedCategory;
-  String? _profileURL;
+  String? _imageURL;
   DateTime? _startDate;
   DateTime? _endDate;
   List<String> _requiredRoles = [];
+
+  String _initialTitle = '';
+  String _initialCategory = '';
+  String _initialVenue = '';
+  DateTime? _initialStartDate;
+  DateTime? _initialEndDate;
+  double? _initialAmountTarget;
+  String _initialDescription = '';
+  List<String> _initialRequiredRoles = [];
+  String _initialImageURL = '';
+
+  bool get _isEventClosed =>
+      _eventStatus == 'Past' ||
+      _eventStatus == 'Completed' ||
+      _eventStatus == 'Closed';
+
+  @override
+  void initState() {
+    super.initState();
+    _eventFuture = AuthService().getCollectionData(
+      widget.eventID,
+      'communityEvents',
+    );
+  }
 
   @override
   void dispose() {
@@ -50,6 +85,8 @@ class _EditEventPageState extends State<EditEventPage> {
       return;
     }
 
+    _eventStatus = (event['status'] ?? '').toString().trim();
+
     _titleController.text = (event['eventTitle'] ?? '').toString();
     _venueController.text = (event['eventVenue'] ?? '').toString();
     _amountController.text = (event['amountTarget'] ?? '').toString();
@@ -60,18 +97,16 @@ class _EditEventPageState extends State<EditEventPage> {
       _selectedCategory = _categoryOptions.first;
     }
 
-    _startDate = _parseDate(event['startDate']);
-    _endDate = _parseDate(event['endDate']);
+    _startDate = asDateTime(event['startDate']);
+    _endDate = asDateTime(event['endDate']);
     if (_endDate != null &&
         _startDate != null &&
         _endDate!.isBefore(_startDate!)) {
       _endDate = _startDate;
     }
 
-    _profileURL = (event['profileURL'] ?? '').toString().trim();
-    if (_profileURL != null && _profileURL!.isEmpty) {
-      _profileURL = null;
-    }
+    final resolvedUrl = eventImageUrl(event);
+    _imageURL = resolvedUrl.isEmpty ? null : resolvedUrl;
 
     final roles = event['requiredRoles'];
     if (roles is List) {
@@ -82,26 +117,38 @@ class _EditEventPageState extends State<EditEventPage> {
           .toList();
     }
 
+    _initialTitle = _titleController.text.trim();
+    _initialCategory = (_selectedCategory ?? '').trim();
+    _initialVenue = _venueController.text.trim();
+    _initialStartDate = asDateTime(event['startDate']);
+    _initialEndDate = asDateTime(event['endDate']);
+    _initialAmountTarget = event['amountTarget'] != null
+        ? asDouble(event['amountTarget'])
+        : null;
+    _initialDescription = _descriptionController.text.trim();
+    _initialRequiredRoles = List<String>.from(_requiredRoles);
+    _initialImageURL = _imageURL ?? '';
+
     _isInitialized = true;
   }
 
-  DateTime? _parseDate(dynamic value) {
-    if (value is Timestamp) {
-      return value.toDate();
+  bool _listsEqual(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (int i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
     }
-    if (value is DateTime) {
-      return value;
-    }
-    if (value is String && value.trim().isNotEmpty) {
-      return DateTime.tryParse(value);
-    }
-    return null;
+    return true;
   }
 
   Future<void> _pickDateTime({required bool isStartDate}) async {
+    final now = DateTime.now();
+    final DateTime? minDate = isStartDate ? null : _startDate;
     DateTime fallback = isStartDate
-        ? (_startDate ?? DateTime.now())
-        : (_endDate ?? _startDate ?? DateTime.now());
+        ? (_startDate ?? now)
+        : (_endDate ?? _startDate ?? now);
+    if (minDate != null && fallback.isBefore(minDate)) {
+      fallback = minDate;
+    }
     DateTime tempDate = fallback;
 
     final selected = await showModalBottomSheet<DateTime>(
@@ -139,9 +186,7 @@ class _EditEventPageState extends State<EditEventPage> {
                 child: CupertinoDatePicker(
                   mode: CupertinoDatePickerMode.dateAndTime,
                   initialDateTime: fallback,
-                  minimumDate: isStartDate
-                      ? null
-                      : (_startDate ?? DateTime.now()),
+                  minimumDate: minDate,
                   use24hFormat: false,
                   onDateTimeChanged: (value) {
                     tempDate = value;
@@ -182,7 +227,7 @@ class _EditEventPageState extends State<EditEventPage> {
 
     setState(() => _isUploadingImage = true);
     try {
-      final uploadedUrl = await uploadToCloudinary(image.path);
+      final uploadedUrl = await uploadToCloudinary(image);
       if (!mounted) {
         return;
       }
@@ -196,7 +241,7 @@ class _EditEventPageState extends State<EditEventPage> {
         return;
       }
 
-      setState(() => _profileURL = uploadedUrl);
+      setState(() => _imageURL = uploadedUrl);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Cover image updated. Save to apply changes.'),
@@ -221,8 +266,20 @@ class _EditEventPageState extends State<EditEventPage> {
     if (role.isEmpty) {
       return;
     }
+    if (role.length > 60) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Each role must be 60 characters or fewer.')),
+      );
+      return;
+    }
     if (_requiredRoles.contains(role)) {
       _roleController.clear();
+      return;
+    }
+    if (_requiredRoles.length >= 50) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Maximum of 50 required roles allowed.')),
+      );
       return;
     }
 
@@ -264,9 +321,38 @@ class _EditEventPageState extends State<EditEventPage> {
       return;
     }
 
-    if (amount < 0) {
+    if (title.length > 150) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Target amount must be zero or greater.')),
+        const SnackBar(
+          content: Text('Event title must be 150 characters or fewer.'),
+        ),
+      );
+      return;
+    }
+
+    if (venue.length > 200) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Venue must be 200 characters or fewer.'),
+        ),
+      );
+      return;
+    }
+
+    if (description.length > 5000) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Description must be 5000 characters or fewer.'),
+        ),
+      );
+      return;
+    }
+
+    if (!amount.isFinite || amount < 0 || amount > 100000000) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Target amount must be between 0 and 100,000,000.'),
+        ),
       );
       return;
     }
@@ -286,25 +372,61 @@ class _EditEventPageState extends State<EditEventPage> {
         .toSet()
         .toList();
 
-    final payload = <String, dynamic>{
-      'eventTitle': title,
-      'eventCategory': category,
-      'eventVenue': venue,
-      'startDate': Timestamp.fromDate(startDate),
-      'endDate': Timestamp.fromDate(endDate),
-      'amountTarget': amount,
-      'eventDescription': description,
-      'requiredRoles': cleanRoles,
-      'profileURL': _profileURL ?? '',
-      'updatedAt': FieldValue.serverTimestamp(),
-    };
+    if (cleanRoles.length > 50 || cleanRoles.any((r) => r.length > 60)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Up to 50 roles allowed, each 60 characters or fewer.'),
+        ),
+      );
+      return;
+    }
+
+    final updates = <String, dynamic>{};
+    if (!_isEventClosed && title != _initialTitle) {
+      updates['eventTitle'] = title;
+    }
+    if (category != _initialCategory) {
+      updates['eventCategory'] = category;
+    }
+    if (venue != _initialVenue) {
+      updates['eventVenue'] = venue;
+    }
+    if (!_isEventClosed && startDate != _initialStartDate) {
+      updates['startDate'] = Timestamp.fromDate(startDate);
+    }
+    if (!_isEventClosed && endDate != _initialEndDate) {
+      updates['endDate'] = Timestamp.fromDate(endDate);
+    }
+    if (!_isEventClosed && amount != _initialAmountTarget) {
+      updates['amountTarget'] = amount;
+    }
+    if (description != _initialDescription) {
+      updates['eventDescription'] = description;
+    }
+    if (!_listsEqual(cleanRoles, _initialRequiredRoles)) {
+      updates['requiredRoles'] = cleanRoles;
+    }
+    final currentImageUrl = _imageURL ?? '';
+    if (currentImageUrl != _initialImageURL) {
+      updates['eventImageURL'] = currentImageUrl;
+    }
+
+    if (updates.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No changes to save.')),
+      );
+      Navigator.pop(context, false);
+      return;
+    }
+
+    updates['updatedAt'] = FieldValue.serverTimestamp();
 
     setState(() => _isSaving = true);
     try {
       await FirebaseFirestore.instance
           .collection('communityEvents')
           .doc(widget.eventID)
-          .set(payload, SetOptions(merge: true));
+          .update(updates);
 
       if (!mounted) {
         return;
@@ -330,10 +452,35 @@ class _EditEventPageState extends State<EditEventPage> {
 
   @override
   Widget build(BuildContext context) {
-    return FirestoreFutureBuilder(
-      future: AuthService().getCollectionData(
-        widget.eventID,
-        'communityEvents',
+    return FirestoreFutureBuilder<Map<String, dynamic>?>(
+      future: _eventFuture,
+      loading: const Scaffold(
+        backgroundColor: AppColors.surface,
+        body: Center(
+          child: CircularProgressIndicator(color: AppColors.primary),
+        ),
+      ),
+      empty: Scaffold(
+        backgroundColor: AppColors.surface,
+        appBar: AppBar(
+          backgroundColor: AppColors.surface,
+          elevation: 0,
+          iconTheme: const IconThemeData(color: AppColors.textMuted),
+          title: Text(
+            'Edit Event Details',
+            style: GoogleFonts.poppins(
+              color: AppColors.textMain,
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ),
+        body: const Center(
+          child: Text(
+            'Event not found.',
+            style: TextStyle(color: AppColors.textMuted),
+          ),
+        ),
       ),
       builder: (event) {
         _initializeForm(event);
@@ -344,10 +491,9 @@ class _EditEventPageState extends State<EditEventPage> {
             backgroundColor: AppColors.surface,
             elevation: 0,
             iconTheme: const IconThemeData(color: AppColors.textMuted),
-            title: const Text(
+            title: Text(
               'Edit Event Details',
-              style: TextStyle(
-                fontFamily: 'Poppins',
+              style: GoogleFonts.poppins(
                 color: AppColors.textMain,
                 fontSize: 18,
                 fontWeight: FontWeight.bold,
@@ -363,55 +509,92 @@ class _EditEventPageState extends State<EditEventPage> {
                   children: [
                     GestureDetector(
                       onTap: _changeCoverImage,
-                      child: Container(
-                        height: 140,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(16),
-                          image: DecorationImage(
-                            image: NetworkImage(
-                              _profileURL ??
-                                  'https://images.unsplash.com/photo-1497645851419-f06bcaeb1525?w=500&q=80',
-                            ),
-                            fit: BoxFit.cover,
-                            colorFilter: const ColorFilter.mode(
-                              Colors.black38,
-                              BlendMode.darken,
-                            ),
-                          ),
-                        ),
-                        child: Center(
-                          child: _isUploadingImage
-                              ? const CircularProgressIndicator(
-                                  color: Colors.white,
-                                )
-                              : Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: const [
-                                    Icon(
-                                      Icons.camera_alt,
-                                      color: Colors.white,
-                                      size: 24,
-                                    ),
-                                    SizedBox(height: 6),
-                                    Text(
-                                      'Change Cover Image',
-                                      style: TextStyle(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(16),
+                        child: SizedBox(
+                          height: 140,
+                          width: double.infinity,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              SafeNetworkImage(
+                                imageUrl: _imageURL,
+                                fit: BoxFit.cover,
+                                fallbackIcon: Icons.image_outlined,
+                                backgroundColor: AppColors.textMain,
+                                iconColor: Colors.transparent,
+                              ),
+                              const ColoredBox(color: Colors.black38),
+                              Center(
+                                child: _isUploadingImage
+                                    ? const CircularProgressIndicator(
                                         color: Colors.white,
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w700,
+                                      )
+                                    : const Column(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: [
+                                          Icon(
+                                            Icons.camera_alt,
+                                            color: Colors.white,
+                                            size: 24,
+                                          ),
+                                          SizedBox(height: 6),
+                                          Text(
+                                            'Change Cover Image',
+                                            style: TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ],
                                       ),
-                                    ),
-                                  ],
-                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
                     const SizedBox(height: 20),
-
+                    if (_isEventClosed) ...[
+                      Container(
+                        width: double.infinity,
+                        margin: const EdgeInsets.only(bottom: 16),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: AppColors.appBg,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: AppColors.gray100),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.lock_outline,
+                              size: 16,
+                              color: AppColors.textMuted,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'This event is $_eventStatus. Title, dates, and target amount are locked.',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.textMuted,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     _buildLabel('Event Title'),
-                    _buildTextField(controller: _titleController),
+                    _buildTextField(
+                      controller: _titleController,
+                      maxLength: 150,
+                      enabled: !_isEventClosed,
+                    ),
                     const SizedBox(height: 16),
-
                     Row(
                       children: [
                         Expanded(
@@ -429,14 +612,16 @@ class _EditEventPageState extends State<EditEventPage> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               _buildLabel('Venue'),
-                              _buildTextField(controller: _venueController),
+                              _buildTextField(
+                                controller: _venueController,
+                                maxLength: 200,
+                              ),
                             ],
                           ),
                         ),
                       ],
                     ),
                     const SizedBox(height: 16),
-
                     Row(
                       children: [
                         Expanded(
@@ -446,6 +631,7 @@ class _EditEventPageState extends State<EditEventPage> {
                               _buildLabel('Start Date'),
                               _buildDateContainer(
                                 value: _startDate,
+                                enabled: !_isEventClosed,
                                 onTap: () => _pickDateTime(isStartDate: true),
                               ),
                             ],
@@ -459,8 +645,9 @@ class _EditEventPageState extends State<EditEventPage> {
                               _buildLabel('End Date (Extend)'),
                               _buildDateContainer(
                                 value: _endDate,
+                                enabled: !_isEventClosed,
                                 onTap: () => _pickDateTime(isStartDate: false),
-                                isHighlight: true,
+                                isHighlight: !_isEventClosed,
                               ),
                             ],
                           ),
@@ -468,22 +655,21 @@ class _EditEventPageState extends State<EditEventPage> {
                       ],
                     ),
                     const SizedBox(height: 16),
-
                     _buildLabel('Target Amount (RM)'),
                     _buildTextField(
                       controller: _amountController,
                       isNumber: true,
+                      enabled: !_isEventClosed,
                     ),
                     const SizedBox(height: 16),
-
                     _buildLabel('Event Description'),
                     _buildTextField(
                       controller: _descriptionController,
                       hint: 'Enter event description...',
                       maxLines: 4,
+                      maxLength: 5000,
                     ),
                     const SizedBox(height: 16),
-
                     _buildLabel('Update Required Roles'),
                     Row(
                       children: [
@@ -491,6 +677,7 @@ class _EditEventPageState extends State<EditEventPage> {
                           child: _buildTextField(
                             controller: _roleController,
                             hint: 'Type role and press enter',
+                            maxLength: 60,
                             onSubmitted: (_) => _addRole(),
                           ),
                         ),
@@ -584,16 +771,18 @@ class _EditEventPageState extends State<EditEventPage> {
     required TextEditingController controller,
     String? hint,
     int maxLines = 1,
+    int? maxLength,
     bool isNumber = false,
     bool isHighlight = false,
+    bool enabled = true,
     ValueChanged<String>? onSubmitted,
   }) {
     return Container(
       decoration: BoxDecoration(
-        color: AppColors.appBg,
+        color: enabled ? AppColors.appBg : AppColors.gray100,
         border: Border.all(
-          color: isHighlight
-              ? AppColors.primary.withOpacity(0.5)
+          color: isHighlight && enabled
+              ? AppColors.primary.withValues(alpha: 0.5)
               : AppColors.gray100,
         ),
         borderRadius: BorderRadius.circular(12),
@@ -601,19 +790,24 @@ class _EditEventPageState extends State<EditEventPage> {
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: TextFormField(
         controller: controller,
+        enabled: enabled,
         onFieldSubmitted: onSubmitted,
         maxLines: maxLines,
+        maxLength: maxLength,
         keyboardType: isNumber
             ? const TextInputType.numberWithOptions(decimal: true)
             : TextInputType.text,
         style: TextStyle(
           fontSize: 14,
           fontWeight: FontWeight.w500,
-          color: isHighlight ? AppColors.primary : AppColors.textMain,
+          color: !enabled
+              ? AppColors.textMuted
+              : (isHighlight ? AppColors.primary : AppColors.textMain),
         ),
         decoration: InputDecoration(
           hintText: hint,
           border: InputBorder.none,
+          counterText: maxLength == 5000 ? null : '',
           hintStyle: const TextStyle(
             color: AppColors.textMuted,
             fontWeight: FontWeight.normal,
@@ -627,16 +821,17 @@ class _EditEventPageState extends State<EditEventPage> {
     required DateTime? value,
     required VoidCallback onTap,
     bool isHighlight = false,
+    bool enabled = true,
   }) {
     return GestureDetector(
-      onTap: onTap,
+      onTap: enabled ? onTap : null,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
         decoration: BoxDecoration(
-          color: AppColors.appBg,
+          color: enabled ? AppColors.appBg : AppColors.gray100,
           border: Border.all(
-            color: isHighlight
-                ? AppColors.primary.withOpacity(0.5)
+            color: isHighlight && enabled
+                ? AppColors.primary.withValues(alpha: 0.5)
                 : AppColors.gray100,
           ),
           borderRadius: BorderRadius.circular(12),
@@ -651,7 +846,7 @@ class _EditEventPageState extends State<EditEventPage> {
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w500,
-                  color: value == null
+                  color: !enabled || value == null
                       ? AppColors.textMuted
                       : (isHighlight ? AppColors.primary : AppColors.textMain),
                 ),
@@ -686,8 +881,7 @@ class _EditEventPageState extends State<EditEventPage> {
         child: DropdownButton<String>(
           isExpanded: true,
           value: _selectedCategory ?? list.first,
-          style: const TextStyle(
-            fontFamily: 'Inter',
+          style: GoogleFonts.inter(
             fontSize: 14,
             fontWeight: FontWeight.w500,
             color: AppColors.textMain,
@@ -713,7 +907,7 @@ class _EditEventPageState extends State<EditEventPage> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.1),
+        color: color.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(4),
       ),
       child: Row(

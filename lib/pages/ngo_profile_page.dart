@@ -1,8 +1,11 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:social_hub/services/auth_service.dart';
 import 'package:social_hub/services/future_builder.dart';
 import 'package:social_hub/theme/theme.dart';
+import 'package:social_hub/utils/firestore_helpers.dart';
+import 'package:social_hub/widgets/safe_network_image.dart';
 
 class NGOProfilePage extends StatefulWidget {
   const NGOProfilePage({super.key, required this.ngoId});
@@ -14,18 +17,106 @@ class NGOProfilePage extends StatefulWidget {
 }
 
 class _NGOProfilePageState extends State<NGOProfilePage> {
+  static const List<String> _visibleStatuses = [
+    'Active',
+    'Closing Soon',
+    'Past',
+    'Completed',
+    'Closed',
+  ];
+
+  Future<Map<String, dynamic>?>? _ngoFuture;
+  Future<QuerySnapshot<Map<String, dynamic>>>? _eventsFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    final trimmedId = widget.ngoId.trim();
+    if (trimmedId.isNotEmpty) {
+      final ngoRef = FirebaseFirestore.instance.collection('ngo').doc(trimmedId);
+      _ngoFuture = AuthService().getCollectionData(trimmedId, 'ngo');
+      _eventsFuture = FirebaseFirestore.instance
+          .collection('communityEvents')
+          .where('organizedBy', isEqualTo: ngoRef)
+          .where('status', whereIn: _visibleStatuses)
+          .get();
+    }
+  }
+
+  int _sumVolunteersCount(
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+  ) {
+    return docs.fold<int>(
+      0,
+      (total, doc) => total + asInt(doc.data()['volunteersCount']),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    return FirestoreFutureBuilder(
-      future: AuthService().getCollectionData(widget.ngoId, 'ngo'),
+    if (_ngoFuture == null || _eventsFuture == null) {
+      return Scaffold(
+        backgroundColor: AppColors.appBg,
+        appBar: AppBar(
+          backgroundColor: AppColors.surface,
+          elevation: 0,
+          centerTitle: true,
+          iconTheme: const IconThemeData(color: AppColors.textMuted),
+          title: Text(
+            'NGO Profile',
+            style: GoogleFonts.poppins(
+              fontSize: 20,
+              fontWeight: FontWeight.bold,
+              color: AppColors.textMain,
+            ),
+          ),
+        ),
+        body: const Center(child: Text('NGO profile not found.')),
+      );
+    }
+
+    return FirestoreFutureBuilder<Map<String, dynamic>?>(
+      future: _ngoFuture!,
+      empty: Scaffold(
+        backgroundColor: AppColors.appBg,
+        appBar: AppBar(
+          backgroundColor: AppColors.surface,
+          elevation: 0,
+          centerTitle: true,
+          iconTheme: const IconThemeData(color: AppColors.textMuted),
+          title: Text(
+            'NGO Profile',
+            style: GoogleFonts.poppins(
+              fontSize: 20,
+              fontWeight: FontWeight.bold,
+              color: AppColors.textMain,
+            ),
+          ),
+        ),
+        body: const Center(child: Text('NGO profile not found.')),
+      ),
       builder: (ngo) {
+        final displayName = ngoDisplayName(ngo, 'NGO Name');
+        final displayEmail = ngoDisplayEmail(ngo);
+        final aboutUsRaw = ngo?['ngoAboutUs']?.toString().trim();
+        final aboutUs = (aboutUsRaw != null && aboutUsRaw.isNotEmpty)
+            ? aboutUsRaw
+            : 'No description available.';
+        final websiteRaw = ngo?['ngoWebsite']?.toString().trim();
+        final website = (websiteRaw != null && websiteRaw.isNotEmpty)
+            ? websiteRaw
+            : 'No website available';
+        final rawStats = ngo?['overallStats'];
+        final totalRaised = asDouble(
+          rawStats is Map ? rawStats['totalRaised'] : null,
+        );
+
         return Scaffold(
           backgroundColor: AppColors.appBg,
           body: Column(
             children: [
               Container(
-                padding: const EdgeInsets.fromLTRB(24, 48, 24, 24),
+                padding: const EdgeInsets.fromLTRB(12, 48, 12, 24),
                 decoration: BoxDecoration(
                   color: AppColors.surface,
                   borderRadius: const BorderRadius.only(
@@ -39,93 +130,90 @@ class _NGOProfilePageState extends State<NGOProfilePage> {
                   children: [
                     Row(
                       children: [
-                        GestureDetector(
-                          onTap: () => Navigator.pop(context),
-                          child: const Icon(
+                        IconButton(
+                          onPressed: () => Navigator.pop(context),
+                          icon: const Icon(
                             Icons.arrow_back,
                             color: AppColors.textMuted,
                           ),
                         ),
-                        const SizedBox(width: 100),
-                        const Text(
-                          'NGO Profile',
-                          style: TextStyle(
-                            fontFamily: 'Poppins',
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
-                            color: AppColors.textMain,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 24),
-                    Row(
-                      children: [
-                        
-                        Container(
-                          width: 64,
-                          height: 64,
-                          decoration: BoxDecoration(
-                            color: AppColors.primary.withOpacity(0.2),
-                            shape: BoxShape.circle,
-                          ),
-                          child: const Center(
-                            child: Text(
-                              'EG',
-                              style: TextStyle(
-                                color: AppColors.primary,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 24,
-                              ),
+                        Expanded(
+                          child: Text(
+                            'NGO Profile',
+                            textAlign: TextAlign.center,
+                            style: GoogleFonts.poppins(
+                              fontSize: 20,
+                              fontWeight: FontWeight.bold,
+                              color: AppColors.textMain,
                             ),
                           ),
                         ),
-                        const SizedBox(width: 16),
-                        
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Text(
-                                    ngo?["ngoName"] ?? 'NGO Name',
-                                    style: const TextStyle(
-                                      fontFamily: 'Poppins',
+                        const SizedBox(width: 48),
+                      ],
+                    ),
+                    const SizedBox(height: 24),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 64,
+                            height: 64,
+                            decoration: BoxDecoration(
+                              color: AppColors.primary.withValues(alpha: 0.2),
+                              shape: BoxShape.circle,
+                            ),
+                            child: Center(
+                              child: Text(
+                                initialsFromName(displayName),
+                                style: const TextStyle(
+                                  color: AppColors.primary,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 24,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    displayName,
+                                    style: GoogleFonts.poppins(
                                       fontWeight: FontWeight.bold,
                                       fontSize: 18,
                                       color: AppColors.textMain,
                                     ),
+                                    overflow: TextOverflow.ellipsis,
                                   ),
+                                ),
+                                if (ngo?['isVerified'] == true) ...[
                                   const SizedBox(width: 4),
-                                  ngo?['isVerified'] == true
-                                      ? Icon(
-                                          Icons.check_circle,
-                                          color: AppColors.secondary,
-                                          size: 16,
-                                        )
-                                      : const SizedBox(),
+                                  const Icon(
+                                    Icons.check_circle,
+                                    color: AppColors.secondary,
+                                    size: 16,
+                                  ),
                                 ],
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ],
                 ),
               ),
-
               Expanded(
                 child: ListView(
                   padding: const EdgeInsets.all(24),
                   physics: const BouncingScrollPhysics(),
                   children: [
-                    
-                    const Text(
+                    Text(
                       'Overall Impact',
-                      style: TextStyle(
-                        fontFamily: 'Poppins',
+                      style: GoogleFonts.poppins(
                         fontWeight: FontWeight.w600,
                         fontSize: 14,
                       ),
@@ -134,23 +222,16 @@ class _NGOProfilePageState extends State<NGOProfilePage> {
                     Row(
                       children: [
                         Expanded(
-                          child: FirestoreFutureBuilder(
+                          child: FirestoreFutureBuilder<
+                            QuerySnapshot<Map<String, dynamic>>
+                          >(
                             width: 113.1,
                             height: 70,
-                            future: FirebaseFirestore.instance
-                                .collection('communityEvents')
-                                .where(
-                                  'organizedBy',
-                                  isEqualTo: FirebaseFirestore.instance
-                                      .collection('ngo')
-                                      .doc(widget.ngoId),
-                                )
-                                .get(),
+                            future: _eventsFuture!,
                             builder: (snapshot) {
-                              final count = snapshot.docs.length;
                               return _buildStatCard(
                                 'Projects',
-                                count.toString(),
+                                snapshot.docs.length.toString(),
                                 AppColors.primary,
                               );
                             },
@@ -158,24 +239,26 @@ class _NGOProfilePageState extends State<NGOProfilePage> {
                         ),
                         const SizedBox(width: 12),
                         Expanded(
-                          child: FirestoreFutureBuilder(
+                          child: FirestoreFutureBuilder<
+                            QuerySnapshot<Map<String, dynamic>>
+                          >(
                             width: 113.1,
                             height: 70,
-                            future: FirebaseFirestore.instance
-                                .collection('volunteerApplication')
-                                .where(
-                                  'ngoID',
-                                  isEqualTo: FirebaseFirestore.instance
-                                      .collection('ngo')
-                                      .doc(widget.ngoId),
-                                )
-                                .where('status', isEqualTo: 'Approved')
-                                .get(),
+                            future: _eventsFuture!,
+                            empty: _buildStatCard(
+                              'Vols',
+                              '0',
+                              AppColors.primary,
+                            ),
+                            errorBuilder: (_) => _buildStatCard(
+                              'Vols',
+                              '0',
+                              AppColors.primary,
+                            ),
                             builder: (snapshot) {
-                              final count = snapshot.docs.length;
                               return _buildStatCard(
                                 'Vols',
-                                count.toString(),
+                                _sumVolunteersCount(snapshot.docs).toString(),
                                 AppColors.primary,
                               );
                             },
@@ -185,28 +268,24 @@ class _NGOProfilePageState extends State<NGOProfilePage> {
                         Expanded(
                           child: _buildStatCard(
                             'Raised',
-                            'RM ${ngo?['overallStats']?['totalRaised'].toStringAsFixed(2) ?? 'N/A'}',
+                            'RM ${totalRaised.toStringAsFixed(2)}',
                             AppColors.accent,
                           ),
                         ),
                       ],
                     ),
-
                     const SizedBox(height: 24),
-
-                    
-                    const Text(
+                    Text(
                       'About Us',
-                      style: TextStyle(
-                        fontFamily: 'Poppins',
+                      style: GoogleFonts.poppins(
                         fontWeight: FontWeight.w600,
                         fontSize: 14,
                       ),
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      ngo?['ngoAboutUs'] ?? 'No description available.',
-                      style: TextStyle(
+                      aboutUs,
+                      style: const TextStyle(
                         fontSize: 12,
                         color: AppColors.textMuted,
                         height: 1.5,
@@ -217,42 +296,32 @@ class _NGOProfilePageState extends State<NGOProfilePage> {
                       spacing: 8,
                       runSpacing: 8,
                       children: [
-                        _buildTag(
-                          Icons.language,
-                          ngo?['ngoWebsite'] ?? 'No website available',
-                        ),
-                        _buildTag(
-                          Icons.email_outlined,
-                          ngo?['ngoEmail'] ?? 'No email available',
-                        ),
+                        _buildTag(Icons.language, website),
+                        _buildTag(Icons.email_outlined, displayEmail),
                       ],
                     ),
-
                     const SizedBox(height: 24),
-
-                    
-                    const Text(
+                    Text(
                       'Conducted Events',
-                      style: TextStyle(
-                        fontFamily: 'Poppins',
+                      style: GoogleFonts.poppins(
                         fontWeight: FontWeight.w600,
                         fontSize: 14,
                       ),
                     ),
                     const SizedBox(height: 12),
                     FirestoreFutureBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                      future: FirebaseFirestore.instance
-                          .collection('communityEvents')
-                          .where(
-                            'organizedBy',
-                            isEqualTo: FirebaseFirestore.instance
-                                .collection('ngo')
-                                .doc(widget.ngoId),
-                          )
-                          .get(),
+                      future: _eventsFuture!,
                       builder: (snapshot) {
                         final docs = snapshot.docs;
-                        print(docs.length);
+                        if (docs.isEmpty) {
+                          return const Text(
+                            'No events conducted yet.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: AppColors.textMuted,
+                            ),
+                          );
+                        }
                         return ListView.builder(
                           shrinkWrap: true,
                           physics: const NeverScrollableScrollPhysics(),
@@ -260,11 +329,13 @@ class _NGOProfilePageState extends State<NGOProfilePage> {
                           itemBuilder: (context, index) {
                             final event = docs[index].data();
                             return _buildCompletedProject(
-                              imageUrl: event['eventImageURL'] ?? '',
+                              imageUrl: eventImageUrl(event),
                               title:
-                                  event['eventTitle'] ?? 'No title available',
+                                  event['eventTitle']?.toString() ??
+                                  'No title available',
                               subtitle:
-                                  event['status'] ?? 'No description available',
+                                  event['status']?.toString() ??
+                                  'No description available',
                             );
                           },
                         );
@@ -289,7 +360,7 @@ class _NGOProfilePageState extends State<NGOProfilePage> {
         border: Border.all(color: AppColors.gray100),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.02),
+            color: Colors.black.withValues(alpha: 0.02),
             blurRadius: 4,
             offset: const Offset(0, 2),
           ),
@@ -336,9 +407,12 @@ class _NGOProfilePageState extends State<NGOProfilePage> {
         children: [
           Icon(icon, size: 12, color: AppColors.textMuted),
           const SizedBox(width: 4),
-          Text(
-            text,
-            style: const TextStyle(fontSize: 10, color: AppColors.textMuted),
+          Flexible(
+            child: Text(
+              text,
+              style: const TextStyle(fontSize: 10, color: AppColors.textMuted),
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
         ],
       ),
@@ -359,7 +433,7 @@ class _NGOProfilePageState extends State<NGOProfilePage> {
         border: Border.all(color: AppColors.gray100),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.02),
+            color: Colors.black.withValues(alpha: 0.02),
             blurRadius: 4,
             offset: const Offset(0, 2),
           ),
@@ -367,14 +441,12 @@ class _NGOProfilePageState extends State<NGOProfilePage> {
       ),
       child: Row(
         children: [
-          ClipRRect(
+          SafeNetworkImage(
+            imageUrl: imageUrl,
+            width: 56,
+            height: 56,
+            fit: BoxFit.cover,
             borderRadius: BorderRadius.circular(8),
-            child: Image.network(
-              imageUrl,
-              width: 56,
-              height: 56,
-              fit: BoxFit.cover,
-            ),
           ),
           const SizedBox(width: 12),
           Expanded(

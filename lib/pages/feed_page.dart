@@ -1,12 +1,15 @@
-import 'package:flutter/material.dart';
-import 'dart:io';
-import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:social_hub/services/auth_service.dart';
 import 'package:social_hub/services/future_builder.dart';
-import 'package:social_hub/services/upload_cloudinary.dart';
 import 'package:social_hub/services/stream_builder.dart';
+import 'package:social_hub/services/upload_cloudinary.dart';
 import 'package:social_hub/theme/theme.dart';
+import 'package:social_hub/utils/firestore_helpers.dart';
+import 'package:social_hub/widgets/safe_network_image.dart';
 
 class FeedPage extends StatefulWidget {
   const FeedPage({super.key});
@@ -17,522 +20,125 @@ class FeedPage extends StatefulWidget {
 
 class _FeedPageState extends State<FeedPage> {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
-  String? profileURL;
+  late final Stream<QuerySnapshot<Map<String, dynamic>>> _feedStream;
+  Future<DocumentSnapshot<Map<String, dynamic>>>? _currentUserFuture;
+  final Map<String, Future<DocumentSnapshot<Map<String, dynamic>>>>
+  _publicUserCache = {};
+  final Set<String> _likingPostIds = {};
 
-  var currentProfileURL = '';
-
-  void _showCreatePostSheet() {
-    final TextEditingController postController = TextEditingController();
-    String? selectedImagePath;
-    bool isPosting = false;
-    bool isUploadingImage = false;
-
-    Future<void> pickAndPreviewImage(StateSetter setStateSheet) async {
-      final image = await pickImage();
-      if (image == null) return;
-
-      setStateSheet(() {
-        selectedImagePath = image.path;
-      });
+  @override
+  void initState() {
+    super.initState();
+    _feedStream = _firestore
+        .collection('feedPosts')
+        .orderBy('createdAt', descending: true)
+        .limit(50)
+        .snapshots();
+    final currentUser = AuthService().currentUser;
+    if (currentUser != null) {
+      _currentUserFuture = _getPublicUser(currentUser.uid);
     }
+  }
 
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) {
-        return StatefulBuilder(
-          builder: (context, setStateSheet) {
-            return Padding(
-              padding: EdgeInsets.only(
-                bottom: MediaQuery.of(context).viewInsets.bottom,
-              ),
-              child: Container(
-                decoration: const BoxDecoration(
-                  color: AppColors.surface,
-                  borderRadius: BorderRadius.only(
-                    topLeft: Radius.circular(32),
-                    topRight: Radius.circular(32),
-                  ),
-                ),
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text(
-                          'Create Feed Post',
-                          style: TextStyle(
-                            fontFamily: 'Poppins',
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(
-                            Icons.close,
-                            color: AppColors.textMuted,
-                          ),
-                          onPressed: () => Navigator.pop(context),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        FirestoreFutureBuilder(
-                          width: 40,
-                          height: 40,
-                          future: _firestore
-                              .collection('users')
-                              .doc(AuthService().currentUser?.uid)
-                              .get(),
-                          builder: (user) {
-                            currentProfileURL =
-                                user['profileURL'] ??
-                                '';
-                            return CircleAvatar(
-                              backgroundImage: NetworkImage(currentProfileURL),
-                              radius: 20,
-                            );
-                          },
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: TextField(
-                            controller: postController,
-                            maxLines: 4,
-                            decoration: const InputDecoration(
-                              hintText: 'What do you want to share?',
-                              border: InputBorder.none,
-                              hintStyle: TextStyle(
-                                color: AppColors.textMuted,
-                                fontSize: 14,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (selectedImagePath != null)
-                      Container(
-                        margin: const EdgeInsets.symmetric(vertical: 12),
-                        height: 150,
-                        width: double.infinity,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        clipBehavior: Clip.hardEdge,
-                        child: Stack(
-                          children: [
-                            Image.file(
-                              File(selectedImagePath!),
-                              fit: BoxFit.cover,
-                              width: double.infinity,
-                              height: double.infinity,
-                            ),
-                            Align(
-                              alignment: Alignment.topRight,
-                              child: IconButton(
-                                icon: const Icon(
-                                  Icons.cancel,
-                                  color: Colors.white,
-                                ),
-                                onPressed: () => setStateSheet(() {
-                                  selectedImagePath = null;
-                                }),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    const Divider(color: AppColors.gray100),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        TextButton.icon(
-                          onPressed: () => pickAndPreviewImage(setStateSheet),
-                          icon: const Icon(
-                            Icons.image_outlined,
-                            color: AppColors.primary,
-                          ),
-                          label: const Text(
-                            'Add Image',
-                            style: TextStyle(
-                              color: AppColors.primary,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                        ElevatedButton(
-                          onPressed: isPosting
-                              ? null
-                              : () async {
-                                  if (postController.text.isNotEmpty ||
-                                      selectedImagePath != null) {
-                                    try {
-                                      final currentUser =
-                                          AuthService().currentUser;
-                                      if (currentUser == null) return;
-
-                                      setStateSheet(() {
-                                        isPosting = true;
-                                      });
-
-                                      final postRef = await _firestore
-                                          .collection('feedPosts')
-                                          .add({
-                                            'contentMessage':
-                                                postController.text,
-                                            'imageURL': null,
-                                            'createdAt':
-                                                FieldValue.serverTimestamp(),
-                                            'userID': _firestore
-                                                .collection('users')
-                                                .doc(currentUser.uid),
-                                            'likesCount': 0,
-                                            'likedBy': <DocumentReference>[],
-                                          });
-
-                                      if (selectedImagePath != null) {
-                                        setStateSheet(() {
-                                          isUploadingImage = true;
-                                        });
-
-                                        final uploadedImageUrl =
-                                            await uploadToCloudinary(
-                                              selectedImagePath!,
-                                            );
-                                        if (uploadedImageUrl != null) {
-                                          await postRef.update({
-                                            'imageURL': uploadedImageUrl,
-                                          });
-                                        }
-                                      }
-
-                                      if (!context.mounted) return;
-                                      Navigator.pop(context);
-                                      ScaffoldMessenger.of(
-                                        context,
-                                      ).showSnackBar(
-                                        const SnackBar(
-                                          content: Text(
-                                            'Post created successfully!',
-                                          ),
-                                          backgroundColor: AppColors.primary,
-                                        ),
-                                      );
-                                    } catch (e) {
-                                      if (!context.mounted) return;
-                                      ScaffoldMessenger.of(
-                                        context,
-                                      ).showSnackBar(
-                                        SnackBar(
-                                          content: Text('Error: $e'),
-                                          backgroundColor: Colors.red,
-                                        ),
-                                      );
-                                    }
-                                  }
-                                },
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.primary,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                          child: isPosting
-                              ? Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const SizedBox(
-                                      width: 18,
-                                      height: 18,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        valueColor:
-                                            AlwaysStoppedAnimation<Color>(
-                                              Colors.white,
-                                            ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    Text(
-                                      isUploadingImage
-                                          ? 'Uploading...'
-                                          : 'Posting...',
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                  ],
-                                )
-                              : const Text(
-                                  'Post',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
+  Future<DocumentSnapshot<Map<String, dynamic>>> _getPublicUser(String uid) {
+    return _publicUserCache.putIfAbsent(
+      uid,
+      () => _firestore.collection('users_public').doc(uid).get(),
     );
   }
 
-  void _showCommentsSheet(DocumentSnapshot postDoc) {
-    final TextEditingController commentController = TextEditingController();
-
+  void _showCreatePostSheet() {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (context) {
-        return StatefulBuilder(
-          builder: (context, setStateSheet) {
-            return Padding(
-              padding: EdgeInsets.only(
-                bottom: MediaQuery.of(context).viewInsets.bottom,
-              ),
-              child: Container(
-                height: MediaQuery.of(context).size.height * 0.6,
-                decoration: const BoxDecoration(
-                  color: AppColors.surface,
-                  borderRadius: BorderRadius.only(
-                    topLeft: Radius.circular(32),
-                    topRight: Radius.circular(32),
-                  ),
-                ),
-                padding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Comments',
-                          style: const TextStyle(
-                            fontFamily: 'Poppins',
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(
-                            Icons.close,
-                            color: AppColors.textMuted,
-                          ),
-                          onPressed: () => Navigator.pop(context),
-                        ),
-                      ],
-                    ),
-                    const Divider(color: AppColors.gray100),
-                    Expanded(
-                      child: FirestoreStreamBuilder<QuerySnapshot>(
-                        loading: const Center(child: CircularProgressIndicator()),
-                        stream: postDoc.reference
-                            .collection('comments')
-                            .orderBy('createdAt', descending: true)
-                            .snapshots(),
-                        builder: (querySnapshot) {
-                          final comments = querySnapshot.docs;
+      builder: (context) => _CreatePostSheet(
+        firestore: _firestore,
+        getPublicUser: _getPublicUser,
+      ),
+    );
+  }
 
-                          if (comments.isEmpty) {
-                            return const Center(
-                              child: Text(
-                                'No comments yet. Be the first!',
-                                style: TextStyle(color: AppColors.textMuted),
-                              ),
-                            );
-                          }
-
-                          return ListView(
-                            physics: const BouncingScrollPhysics(),
-                            children: comments.map((commentDoc) {
-                              final commentData =
-                                  commentDoc.data() as Map<String, dynamic>;
-                              final userRef =
-                                  commentData['userID'] as DocumentReference?;
-
-                              return FutureBuilder<DocumentSnapshot>(
-                                future: userRef?.get(),
-                                builder: (context, userSnapshot) {
-                                  final userName =
-                                      userSnapshot.data?['displayName'] ??
-                                      'Unknown User';
-                                  final userAvatar =
-                                      userSnapshot.data?['profileURL'] ??
-                                      '';
-
-                                  return Padding(
-                                    padding: const EdgeInsets.only(bottom: 16),
-                                    child: Row(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        CircleAvatar(
-                                          backgroundImage: NetworkImage(
-                                            userAvatar,
-                                          ),
-                                          radius: 16,
-                                        ),
-                                        const SizedBox(width: 12),
-                                        Expanded(
-                                          child: Container(
-                                            padding: const EdgeInsets.all(12),
-                                            decoration: BoxDecoration(
-                                              color: AppColors.appBg,
-                                              borderRadius:
-                                                  BorderRadius.circular(16),
-                                            ),
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  userName,
-                                                  style: const TextStyle(
-                                                    fontWeight: FontWeight.bold,
-                                                    fontSize: 12,
-                                                    color: AppColors.textMain,
-                                                  ),
-                                                ),
-                                                const SizedBox(height: 4),
-                                                Text(
-                                                  commentData['commentMessage'] ??
-                                                      '',
-                                                  style: const TextStyle(
-                                                    fontSize: 12,
-                                                    color: AppColors.textMuted,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  );
-                                },
-                              );
-                            }).toList(),
-                          );
-                        },
-                        empty: const Center(
-                          child: Text(
-                            'No comments yet',
-                            style: TextStyle(color: AppColors.textMuted),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const Divider(color: AppColors.gray100),
-                    Row(
-                      children: [
-                        FirestoreFutureBuilder(
-                          future: FirebaseFirestore.instance
-                              .collection('users')
-                              .doc(AuthService().currentUser?.uid)
-                              .get(),
-                          builder: (userSnapshot) {
-                            return CircleAvatar(
-                              backgroundImage: NetworkImage(
-                                userSnapshot.data()?['profileURL'] ?? '',
-                              ),
-                              radius: 18,
-                            );
-                          }
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 16),
-                            decoration: BoxDecoration(
-                              color: AppColors.appBg,
-                              borderRadius: BorderRadius.circular(24),
-                            ),
-                            child: TextField(
-                              controller: commentController,
-                              decoration: const InputDecoration(
-                                hintText: 'Add a comment...',
-                                hintStyle: TextStyle(
-                                  fontSize: 14,
-                                  color: AppColors.textMuted,
-                                ),
-                                border: InputBorder.none,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        IconButton(
-                          icon: const Icon(
-                            Icons.send,
-                            color: AppColors.primary,
-                          ),
-                          onPressed: () async {
-                            if (commentController.text.isNotEmpty) {
-                              try {
-                                final currentUser = AuthService().currentUser;
-                                if (currentUser == null) return;
-
-                                await postDoc.reference
-                                    .collection('comments')
-                                    .add({
-                                      'commentMessage': commentController.text,
-                                      'createdAt': FieldValue.serverTimestamp(),
-                                      'userID': _firestore
-                                          .collection('users')
-                                          .doc(currentUser.uid),
-                                    });
-
-                                commentController.clear();
-                                setStateSheet(() {});
-                              } catch (e) {
-                                if (!context.mounted) return;
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text('Error: $e'),
-                                    backgroundColor: Colors.red,
-                                  ),
-                                );
-                              }
-                            }
-                          },
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
+  void _showCommentsSheet(DocumentSnapshot<Map<String, dynamic>> postDoc) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) => _CommentsSheet(
+        postDoc: postDoc,
+        firestore: _firestore,
+        getPublicUser: _getPublicUser,
+      ),
     );
   }
 
   Future<void> _deletePost(DocumentReference postRef) async {
     final commentsSnapshot = await postRef.collection('comments').get();
+    final commentRefs = commentsSnapshot.docs
+        .map((doc) => doc.reference)
+        .toList();
 
-    for (final commentDoc in commentsSnapshot.docs) {
-      await commentDoc.reference.delete();
+    const int maxBatchOps = 499;
+    for (var i = 0; i < commentRefs.length; i += maxBatchOps) {
+      final batch = _firestore.batch();
+      final end = (i + maxBatchOps < commentRefs.length)
+          ? i + maxBatchOps
+          : commentRefs.length;
+      for (var j = i; j < end; j++) {
+        batch.delete(commentRefs[j]);
+      }
+      if (end == commentRefs.length) {
+        batch.delete(postRef);
+      }
+      await batch.commit();
     }
 
-    await postRef.delete();
+    if (commentRefs.isEmpty) {
+      final batch = _firestore.batch()..delete(postRef);
+      await batch.commit();
+    }
+  }
+
+  Future<void> _toggleLike(
+    DocumentSnapshot<Map<String, dynamic>> postDoc,
+    DocumentReference currentUserRef,
+    bool isLiked,
+    int rawLikesCount,
+  ) async {
+    if (_likingPostIds.contains(postDoc.id)) return;
+    _likingPostIds.add(postDoc.id);
+    try {
+      if (isLiked && rawLikesCount <= 0) {
+        // Avoid sending an invalid decrement on drifted documents (would
+        // either become negative or violate nextCount == prevCount - 1).
+        debugPrint(
+          'Skipped like decrement on drifted post ${postDoc.id} '
+          '(likesCount=$rawLikesCount)',
+        );
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Unable to update like count right now.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
+
+      await postDoc.reference.update({
+        'likedBy': isLiked
+            ? FieldValue.arrayRemove([currentUserRef])
+            : FieldValue.arrayUnion([currentUserRef]),
+        'likesCount': FieldValue.increment(isLiked ? -1 : 1),
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
+      );
+    } finally {
+      _likingPostIds.remove(postDoc.id);
+    }
   }
 
   @override
@@ -544,10 +150,9 @@ class _FeedPageState extends State<FeedPage> {
         backgroundColor: AppColors.surface,
         elevation: 0,
         automaticallyImplyLeading: false,
-        title: const Text(
+        title: Text(
           'Community Feed',
-          style: TextStyle(
-            fontFamily: 'Poppins',
+          style: GoogleFonts.poppins(
             color: AppColors.textMain,
             fontSize: 20,
             fontWeight: FontWeight.bold,
@@ -560,27 +165,11 @@ class _FeedPageState extends State<FeedPage> {
           ),
         ),
       ),
-      body: FirestoreStreamBuilder<QuerySnapshot>(
+      body: FirestoreStreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
         loading: const Center(child: CircularProgressIndicator()),
-        stream: _firestore.collection('feedPosts').snapshots(),
+        stream: _feedStream,
         builder: (querySnapshot) {
-          final posts = querySnapshot.docs.toList()
-            ..sort((a, b) {
-              final aData = a.data() as Map<String, dynamic>? ?? {};
-              final bData = b.data() as Map<String, dynamic>? ?? {};
-
-              final aTimestamp = aData['createdAt'] as Timestamp?;
-              final bTimestamp = bData['createdAt'] as Timestamp?;
-
-              final aDateTime =
-                  aTimestamp?.toDate() ??
-                  DateTime.fromMillisecondsSinceEpoch(0);
-              final bDateTime =
-                  bTimestamp?.toDate() ??
-                  DateTime.fromMillisecondsSinceEpoch(0);
-
-              return bDateTime.compareTo(aDateTime);
-            });
+          final posts = querySnapshot.docs;
 
           return ListView(
             padding: EdgeInsets.only(
@@ -609,23 +198,27 @@ class _FeedPageState extends State<FeedPage> {
                   margin: const EdgeInsets.only(bottom: 16),
                   child: Row(
                     children: [
-                      FirestoreFutureBuilder(
-                        width: 40,
-                        height: 40,
-                        future: _firestore
-                            .collection('users')
-                            .doc(AuthService().currentUser?.uid)
-                            .get(),
-                        builder: (userSnapshot) {
-                            currentProfileURL =
-                                userSnapshot.data()?['profileURL'] ??
-                                '';
-                            return CircleAvatar(
-                              backgroundImage: NetworkImage(currentProfileURL),
+                      if (_currentUserFuture == null)
+                        const SafeAvatar(imageUrl: null, radius: 20)
+                      else
+                        FirestoreFutureBuilder<
+                          DocumentSnapshot<Map<String, dynamic>>
+                        >(
+                          width: 40,
+                          height: 40,
+                          radius: 20,
+                          future: _currentUserFuture!,
+                          empty: const SafeAvatar(imageUrl: null, radius: 20),
+                          builder: (userSnapshot) {
+                            final userData = userSnapshot.data();
+                            return SafeAvatar(
+                              imageUrl: userData?['profileURL']?.toString(),
                               radius: 20,
+                              fallbackText: userData?['displayName']
+                                  ?.toString(),
                             );
-                        },
-                      ),
+                          },
+                        ),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Container(
@@ -655,11 +248,7 @@ class _FeedPageState extends State<FeedPage> {
                   ),
                 ),
               ),
-              ...posts.map(
-                (postDoc) => _buildPostCard(
-                  postDoc as DocumentSnapshot<Map<String, dynamic>>,
-                ),
-              ),
+              ...posts.map(_buildPostCard),
             ],
           );
         },
@@ -721,8 +310,9 @@ class _FeedPageState extends State<FeedPage> {
             ?.whereType<DocumentReference>()
             .toList() ??
         <DocumentReference>[];
-    final likesCount = postData['likesCount'] as int? ?? 0;
-    final createdAt = postData['createdAt'] as Timestamp?;
+    final rawLikesCount = asInt(postData['likesCount']);
+    final likesCount = rawLikesCount < 0 ? 0 : rawLikesCount;
+    final createdAt = asDateTime(postData['createdAt']);
     final currentUser = AuthService().currentUser;
     final currentUserRef = currentUser != null
         ? _firestore.collection('users').doc(currentUser.uid)
@@ -734,6 +324,7 @@ class _FeedPageState extends State<FeedPage> {
         currentUserRef != null &&
         userRef != null &&
         userRef.path == currentUserRef.path;
+    final postImageUrl = postData['imageURL']?.toString();
 
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
@@ -748,25 +339,25 @@ class _FeedPageState extends State<FeedPage> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 16, 24, 12),
-            child: FutureBuilder<DocumentSnapshot>(
-              future: userRef?.get(),
+            child: FutureBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+              future: userRef != null ? _getPublicUser(userRef.id) : null,
               builder: (context, snapshot) {
-                final userData =
-                    snapshot.data?.data() as Map<String, dynamic>? ?? {};
-                final displayName = userData['displayName'] ?? 'Unknown User';
-                final occupation = userData['occupation'] ?? 'Volunteer';
-                final profileURL =
-                    userData['profileURL'] ??
-                    '';
+                final userData = snapshot.data?.data() ?? {};
+                final displayName =
+                    userData['displayName']?.toString() ?? 'Unknown User';
+                final occupation =
+                    userData['occupation']?.toString() ?? 'Volunteer';
+                final profileURL = userData['profileURL']?.toString();
 
                 return Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Row(
                       children: [
-                        CircleAvatar(
-                          backgroundImage: NetworkImage(profileURL),
+                        SafeAvatar(
+                          imageUrl: profileURL,
                           radius: 20,
+                          fallbackText: displayName,
                         ),
                         const SizedBox(width: 12),
                         Column(
@@ -774,14 +365,13 @@ class _FeedPageState extends State<FeedPage> {
                           children: [
                             Text(
                               displayName,
-                              style: const TextStyle(
-                                fontFamily: 'Poppins',
+                              style: GoogleFonts.poppins(
                                 fontWeight: FontWeight.bold,
                                 fontSize: 14,
                               ),
                             ),
                             Text(
-                              '$occupation • ${createdAt != null ? _getTimeAgo(createdAt.toDate()) : 'Unknown time'}',
+                              '$occupation • ${createdAt != null ? _getTimeAgo(createdAt) : 'Unknown time'}',
                               style: const TextStyle(
                                 color: AppColors.textMuted,
                                 fontSize: 10,
@@ -800,12 +390,11 @@ class _FeedPageState extends State<FeedPage> {
                       onSelected: (value) async {
                         if (value == 'copy') {
                           final contentMessage =
-                              postData['contentMessage'] ?? '';
-                          final imageLink = postData['imageURL'] as String?;
+                              postData['contentMessage']?.toString() ?? '';
                           final shareText =
-                              imageLink == null || imageLink.isEmpty
+                              postImageUrl == null || postImageUrl.isEmpty
                               ? contentMessage
-                              : '$contentMessage\n\n$imageLink';
+                              : '$contentMessage\n\n$postImageUrl';
 
                           await Clipboard.setData(
                             ClipboardData(text: shareText),
@@ -888,7 +477,7 @@ class _FeedPageState extends State<FeedPage> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24),
             child: Text(
-              postData['contentMessage'] ?? '',
+              postData['contentMessage']?.toString() ?? '',
               style: const TextStyle(
                 fontSize: 14,
                 height: 1.5,
@@ -896,12 +485,11 @@ class _FeedPageState extends State<FeedPage> {
               ),
             ),
           ),
-          if (postData['imageURL'] != null &&
-              (postData['imageURL'] as String).isNotEmpty)
+          if (postImageUrl != null && postImageUrl.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 12),
-              child: Image.network(
-                postData['imageURL'],
+              child: SafeNetworkImage(
+                imageUrl: postImageUrl,
                 height: 200,
                 width: double.infinity,
                 fit: BoxFit.cover,
@@ -915,35 +503,14 @@ class _FeedPageState extends State<FeedPage> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 GestureDetector(
-                  onTap: () async {
+                  onTap: () {
                     if (currentUserRef == null) return;
-
-                    try {
-                      final updatedLikedBy = List<DocumentReference>.from(
-                        likedByRefs,
-                      );
-
-                      if (isLiked) {
-                        updatedLikedBy.removeWhere(
-                          (ref) => ref.path == currentUserRef.path,
-                        );
-                      } else {
-                        updatedLikedBy.add(currentUserRef);
-                      }
-
-                      await postDoc.reference.update({
-                        'likedBy': updatedLikedBy,
-                        'likesCount': isLiked ? likesCount - 1 : likesCount + 1,
-                      });
-                    } catch (e) {
-                      if (!context.mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text('Error: $e'),
-                          backgroundColor: Colors.red,
-                        ),
-                      );
-                    }
+                    _toggleLike(
+                      postDoc,
+                      currentUserRef,
+                      isLiked,
+                      rawLikesCount,
+                    );
                   },
                   child: _buildInteractionBtn(
                     isLiked ? Icons.thumb_up_alt : Icons.thumb_up_alt_outlined,
@@ -971,15 +538,16 @@ class _FeedPageState extends State<FeedPage> {
                 ),
                 GestureDetector(
                   onTap: () async {
-                    final contentMessage = postData['contentMessage'] ?? '';
-                    final imageLink = postData['imageURL'] as String?;
-                    final shareText = imageLink == null || imageLink.isEmpty
+                    final contentMessage =
+                        postData['contentMessage']?.toString() ?? '';
+                    final shareText =
+                        postImageUrl == null || postImageUrl.isEmpty
                         ? contentMessage
-                        : '$contentMessage\n\n$imageLink';
+                        : '$contentMessage\n\n$postImageUrl';
 
                     await Clipboard.setData(ClipboardData(text: shareText));
 
-                    if (!context.mounted) return;
+                    if (!mounted) return;
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(
                         content: Text('Post copied to clipboard.'),
@@ -1005,6 +573,566 @@ class _FeedPageState extends State<FeedPage> {
         const SizedBox(width: 6),
         Text(text, style: TextStyle(color: effectiveColor, fontSize: 14)),
       ],
+    );
+  }
+}
+
+class _CreatePostSheet extends StatefulWidget {
+  final FirebaseFirestore firestore;
+  final Future<DocumentSnapshot<Map<String, dynamic>>> Function(String uid)
+  getPublicUser;
+
+  const _CreatePostSheet({
+    required this.firestore,
+    required this.getPublicUser,
+  });
+
+  @override
+  State<_CreatePostSheet> createState() => _CreatePostSheetState();
+}
+
+class _CreatePostSheetState extends State<_CreatePostSheet> {
+  final TextEditingController _postController = TextEditingController();
+  Future<DocumentSnapshot<Map<String, dynamic>>>? _userFuture;
+  XFile? _selectedImage;
+  Uint8List? _selectedImageBytes;
+  bool _isPosting = false;
+  bool _isUploadingImage = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final currentUser = AuthService().currentUser;
+    if (currentUser != null) {
+      _userFuture = widget.getPublicUser(currentUser.uid);
+    }
+  }
+
+  @override
+  void dispose() {
+    _postController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickAndPreviewImage() async {
+    final image = await pickImage();
+    if (image == null) return;
+    final bytes = await image.readAsBytes();
+    if (!mounted) return;
+    setState(() {
+      _selectedImage = image;
+      _selectedImageBytes = bytes;
+    });
+  }
+
+  Future<void> _submitPost() async {
+    final content = _postController.text.trim();
+    if (content.isEmpty && _selectedImage == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please enter a message or add an image.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
+    final currentUser = AuthService().currentUser;
+    if (currentUser == null) return;
+
+    setState(() => _isPosting = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      String? uploadedImageUrl;
+      if (_selectedImage != null) {
+        setState(() => _isUploadingImage = true);
+        uploadedImageUrl = await uploadToCloudinary(_selectedImage!);
+        if (uploadedImageUrl == null) {
+          throw Exception('Image upload failed. Please try again.');
+        }
+      }
+
+      if (content.isEmpty &&
+          (uploadedImageUrl == null || uploadedImageUrl.isEmpty)) {
+        throw Exception('Please enter a message or add an image.');
+      }
+
+      await widget.firestore.collection('feedPosts').add({
+        'contentMessage': content,
+        'imageURL': uploadedImageUrl,
+        'createdAt': FieldValue.serverTimestamp(),
+        'userID': widget.firestore.collection('users').doc(currentUser.uid),
+        'likesCount': 0,
+        'likedBy': <DocumentReference>[],
+      });
+
+      if (!mounted) return;
+      Navigator.pop(context);
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Post created successfully!'),
+          backgroundColor: AppColors.primary,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isPosting = false;
+          _isUploadingImage = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(context).viewInsets.bottom,
+      ),
+      child: Container(
+        decoration: const BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: BorderRadius.only(
+            topLeft: Radius.circular(32),
+            topRight: Radius.circular(32),
+          ),
+        ),
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Create Feed Post',
+                  style: GoogleFonts.poppins(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close, color: AppColors.textMuted),
+                  onPressed: () => Navigator.pop(context),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (_userFuture == null)
+                  const SafeAvatar(imageUrl: null, radius: 20)
+                else
+                  FirestoreFutureBuilder<
+                    DocumentSnapshot<Map<String, dynamic>>
+                  >(
+                    width: 40,
+                    height: 40,
+                    radius: 20,
+                    future: _userFuture!,
+                    empty: const SafeAvatar(imageUrl: null, radius: 20),
+                    builder: (userSnapshot) {
+                      final userData = userSnapshot.data();
+                      return SafeAvatar(
+                        imageUrl: userData?['profileURL']?.toString(),
+                        radius: 20,
+                        fallbackText: userData?['displayName']?.toString(),
+                      );
+                    },
+                  ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: TextField(
+                    controller: _postController,
+                    maxLines: 4,
+                    decoration: const InputDecoration(
+                      hintText: 'What do you want to share?',
+                      border: InputBorder.none,
+                      hintStyle: TextStyle(
+                        color: AppColors.textMuted,
+                        fontSize: 14,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (_selectedImageBytes != null)
+              Container(
+                margin: const EdgeInsets.symmetric(vertical: 12),
+                height: 150,
+                width: double.infinity,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                clipBehavior: Clip.hardEdge,
+                child: Stack(
+                  children: [
+                    Image.memory(
+                      _selectedImageBytes!,
+                      fit: BoxFit.cover,
+                      width: double.infinity,
+                      height: double.infinity,
+                    ),
+                    Align(
+                      alignment: Alignment.topRight,
+                      child: IconButton(
+                        icon: const Icon(Icons.cancel, color: Colors.white),
+                        onPressed: _isPosting
+                            ? null
+                            : () => setState(() {
+                                _selectedImage = null;
+                                _selectedImageBytes = null;
+                              }),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            const Divider(color: AppColors.gray100),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                TextButton.icon(
+                  onPressed: _isPosting ? null : _pickAndPreviewImage,
+                  icon: const Icon(
+                    Icons.image_outlined,
+                    color: AppColors.primary,
+                  ),
+                  label: const Text(
+                    'Add Image',
+                    style: TextStyle(
+                      color: AppColors.primary,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+                ElevatedButton(
+                  onPressed: _isPosting ? null : _submitPost,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primary,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: _isPosting
+                      ? Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                valueColor: AlwaysStoppedAnimation<Color>(
+                                  Colors.white,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Text(
+                              _isUploadingImage ? 'Uploading...' : 'Posting...',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        )
+                      : const Text(
+                          'Post',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CommentsSheet extends StatefulWidget {
+  final DocumentSnapshot<Map<String, dynamic>> postDoc;
+  final FirebaseFirestore firestore;
+  final Future<DocumentSnapshot<Map<String, dynamic>>> Function(String uid)
+  getPublicUser;
+
+  const _CommentsSheet({
+    required this.postDoc,
+    required this.firestore,
+    required this.getPublicUser,
+  });
+
+  @override
+  State<_CommentsSheet> createState() => _CommentsSheetState();
+}
+
+class _CommentsSheetState extends State<_CommentsSheet> {
+  final TextEditingController _commentController = TextEditingController();
+  late final Stream<QuerySnapshot<Map<String, dynamic>>> _commentsStream;
+  Future<DocumentSnapshot<Map<String, dynamic>>>? _currentUserFuture;
+  bool _isSending = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _commentsStream = widget.postDoc.reference
+        .collection('comments')
+        .orderBy('createdAt', descending: true)
+        .snapshots();
+    final currentUser = AuthService().currentUser;
+    if (currentUser != null) {
+      _currentUserFuture = widget.getPublicUser(currentUser.uid);
+    }
+  }
+
+  @override
+  void dispose() {
+    _commentController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submitComment() async {
+    final text = _commentController.text.trim();
+    if (text.isEmpty || _isSending) return;
+
+    final currentUser = AuthService().currentUser;
+    if (currentUser == null) return;
+
+    setState(() => _isSending = true);
+    try {
+      await widget.postDoc.reference.collection('comments').add({
+        'commentMessage': text,
+        'createdAt': FieldValue.serverTimestamp(),
+        'userID': widget.firestore.collection('users').doc(currentUser.uid),
+      });
+
+      if (!mounted) return;
+      _commentController.clear();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isSending = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(context).viewInsets.bottom,
+      ),
+      child: Container(
+        height: MediaQuery.of(context).size.height * 0.6,
+        decoration: const BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: BorderRadius.only(
+            topLeft: Radius.circular(32),
+            topRight: Radius.circular(32),
+          ),
+        ),
+        padding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Comments',
+                  style: GoogleFonts.poppins(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close, color: AppColors.textMuted),
+                  onPressed: () => Navigator.pop(context),
+                ),
+              ],
+            ),
+            const Divider(color: AppColors.gray100),
+            Expanded(
+              child:
+                  FirestoreStreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                    loading: const Center(child: CircularProgressIndicator()),
+                    stream: _commentsStream,
+                    builder: (querySnapshot) {
+                      final comments = querySnapshot.docs;
+
+                      if (comments.isEmpty) {
+                        return const Center(
+                          child: Text(
+                            'No comments yet. Be the first!',
+                            style: TextStyle(color: AppColors.textMuted),
+                          ),
+                        );
+                      }
+
+                      return ListView(
+                        physics: const BouncingScrollPhysics(),
+                        children: comments.map((commentDoc) {
+                          final commentData = commentDoc.data();
+                          final userRef =
+                              commentData['userID'] as DocumentReference?;
+
+                          return FutureBuilder<
+                            DocumentSnapshot<Map<String, dynamic>>
+                          >(
+                            future: userRef != null
+                                ? widget.getPublicUser(userRef.id)
+                                : null,
+                            builder: (context, userSnapshot) {
+                              final userData = userSnapshot.data?.data() ?? {};
+                              final userName =
+                                  userData['displayName']?.toString() ??
+                                  'Unknown User';
+                              final userAvatar = userData['profileURL']
+                                  ?.toString();
+
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 16),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    SafeAvatar(
+                                      imageUrl: userAvatar,
+                                      radius: 16,
+                                      fallbackText: userName,
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Container(
+                                        padding: const EdgeInsets.all(12),
+                                        decoration: BoxDecoration(
+                                          color: AppColors.appBg,
+                                          borderRadius: BorderRadius.circular(
+                                            16,
+                                          ),
+                                        ),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              userName,
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12,
+                                                color: AppColors.textMain,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 4),
+                                            Text(
+                                              commentData['commentMessage']
+                                                      ?.toString() ??
+                                                  '',
+                                              style: const TextStyle(
+                                                fontSize: 12,
+                                                color: AppColors.textMuted,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          );
+                        }).toList(),
+                      );
+                    },
+                    empty: const Center(
+                      child: Text(
+                        'No comments yet',
+                        style: TextStyle(color: AppColors.textMuted),
+                      ),
+                    ),
+                  ),
+            ),
+            const Divider(color: AppColors.gray100),
+            Row(
+              children: [
+                if (_currentUserFuture == null)
+                  const SafeAvatar(imageUrl: null, radius: 18)
+                else
+                  FirestoreFutureBuilder<
+                    DocumentSnapshot<Map<String, dynamic>>
+                  >(
+                    width: 36,
+                    height: 36,
+                    radius: 18,
+                    future: _currentUserFuture!,
+                    empty: const SafeAvatar(imageUrl: null, radius: 18),
+                    builder: (userSnapshot) {
+                      final userData = userSnapshot.data();
+                      return SafeAvatar(
+                        imageUrl: userData?['profileURL']?.toString(),
+                        radius: 18,
+                        fallbackText: userData?['displayName']?.toString(),
+                      );
+                    },
+                  ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    decoration: BoxDecoration(
+                      color: AppColors.appBg,
+                      borderRadius: BorderRadius.circular(24),
+                    ),
+                    child: TextField(
+                      controller: _commentController,
+                      decoration: const InputDecoration(
+                        hintText: 'Add a comment...',
+                        hintStyle: TextStyle(
+                          fontSize: 14,
+                          color: AppColors.textMuted,
+                        ),
+                        border: InputBorder.none,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton(
+                  icon: _isSending
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: AppColors.primary,
+                          ),
+                        )
+                      : const Icon(Icons.send, color: AppColors.primary),
+                  onPressed: _isSending ? null : _submitComment,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

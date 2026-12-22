@@ -1,12 +1,15 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import 'package:social_hub/admin/pages/edit_event_page.dart';
-import 'package:social_hub/admin/pages/volunteer_list_page.dart';
 import 'package:social_hub/admin/pages/view_donation.dart';
+import 'package:social_hub/admin/pages/volunteer_list_page.dart';
 import 'package:social_hub/services/auth_service.dart';
 import 'package:social_hub/services/future_builder.dart';
 import 'package:social_hub/theme/theme.dart';
+import 'package:social_hub/utils/firestore_helpers.dart';
+import 'package:social_hub/widgets/safe_network_image.dart';
 
 class EventDetailPage extends StatefulWidget {
   const EventDetailPage({super.key, required this.eventID});
@@ -18,12 +21,92 @@ class EventDetailPage extends StatefulWidget {
 }
 
 class _EventDetailPageState extends State<EventDetailPage> {
+  late Future<Map<String, dynamic>?> _eventFuture;
+  late Future<int> _volunteerCountFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadEvent();
+  }
+
+  void _loadEvent() {
+    _eventFuture = AuthService().getCollectionData(
+      widget.eventID,
+      'communityEvents',
+    );
+    _volunteerCountFuture = FirebaseFirestore.instance
+        .collection('communityEvents')
+        .doc(widget.eventID)
+        .collection('volunteers')
+        .get()
+        .then((snapshot) => snapshot.docs.length)
+        .catchError((_) => 0);
+  }
+
+  String _formatDateRange(DateTime? startDate, DateTime? endDate) {
+    final format = DateFormat.yMMMd().add_jm();
+    if (startDate != null && endDate != null) {
+      return '${format.format(startDate)} -- ${format.format(endDate)}';
+    }
+    if (startDate != null) {
+      return format.format(startDate);
+    }
+    if (endDate != null) {
+      return format.format(endDate);
+    }
+    return 'Date TBD';
+  }
+
+  Future<void> _openEditPage() async {
+    final updated = await Navigator.push(
+      context,
+      createSlideRoute(EditEventPage(eventID: widget.eventID)),
+    );
+    if (updated == true && mounted) {
+      setState(() {
+        _loadEvent();
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return FirestoreFutureBuilder(
-      future: AuthService().getCollectionData(
-        widget.eventID,
-        'communityEvents',
+    return FirestoreFutureBuilder<Map<String, dynamic>?>(
+      future: _eventFuture,
+      loading: const Scaffold(
+        backgroundColor: AppColors.surface,
+        body: Center(
+          child: CircularProgressIndicator(color: AppColors.primary),
+        ),
+      ),
+      empty: Scaffold(
+        backgroundColor: AppColors.surface,
+        appBar: AppBar(
+          backgroundColor: AppColors.surface,
+          elevation: 0,
+          iconTheme: const IconThemeData(color: AppColors.textMuted),
+        ),
+        body: const Center(
+          child: Text(
+            'Event not found.',
+            style: TextStyle(color: AppColors.textMuted),
+          ),
+        ),
+      ),
+      errorBuilder: (error) => Scaffold(
+        backgroundColor: AppColors.surface,
+        appBar: AppBar(
+          backgroundColor: AppColors.surface,
+          elevation: 0,
+          iconTheme: const IconThemeData(color: AppColors.textMuted),
+        ),
+        body: Center(
+          child: Text(
+            'Error loading event: $error',
+            style: const TextStyle(color: AppColors.red500),
+          ),
+        ),
       ),
       builder: (event) {
         final roles =
@@ -31,6 +114,13 @@ class _EventDetailPageState extends State<EventDetailPage> {
                 ?.map((role) => role.toString())
                 .toList() ??
             [];
+        final status = (event?['status'] ?? 'Unknown').toString();
+        final category = (event?['eventCategory'] ?? 'No Category').toString();
+        final startDate = asDateTime(event?['startDate']);
+        final endDate = asDateTime(event?['endDate']);
+        final target = asDouble(event?['amountTarget']);
+        final raised = asDouble(event?['amountRaised']);
+
         return Scaffold(
           backgroundColor: AppColors.surface,
           body: Stack(
@@ -60,12 +150,7 @@ class _EventDetailPageState extends State<EventDetailPage> {
                             size: 16,
                           ),
                         ),
-                        onPressed: () => Navigator.push(
-                          context,
-                          createSlideRoute(
-                            EditEventPage(eventID: widget.eventID),
-                          ),
-                        ),
+                        onPressed: _openEditPage,
                       ),
                       const SizedBox(width: 16),
                     ],
@@ -73,9 +158,8 @@ class _EventDetailPageState extends State<EventDetailPage> {
                       background: Stack(
                         fit: StackFit.expand,
                         children: [
-                          Image.network(
-                            event?['eventImageURL'] ??
-                                'https://via.placeholder.com/600x400?text=No+Image',
+                          SafeNetworkImage(
+                            imageUrl: eventImageUrl(event),
                             fit: BoxFit.cover,
                           ),
                           Container(
@@ -84,7 +168,7 @@ class _EventDetailPageState extends State<EventDetailPage> {
                                 begin: Alignment.bottomCenter,
                                 end: Alignment.topCenter,
                                 colors: [
-                                  Colors.black.withOpacity(0.8),
+                                  Colors.black.withValues(alpha: 0.8),
                                   Colors.transparent,
                                 ],
                               ),
@@ -99,7 +183,7 @@ class _EventDetailPageState extends State<EventDetailPage> {
                                 vertical: 4,
                               ),
                               decoration: BoxDecoration(
-                                color: switch (event?['status'] ?? 'Unknown') {
+                                color: switch (status) {
                                   'Active' => AppColors.primary,
                                   'Closing Soon' => AppColors.accent,
                                   _ => AppColors.textMuted,
@@ -107,9 +191,8 @@ class _EventDetailPageState extends State<EventDetailPage> {
                                 borderRadius: BorderRadius.circular(4),
                               ),
                               child: Text(
-                                event?['status'].toString().toUpperCase() ??
-                                    'Unknown',
-                                style: TextStyle(
+                                status.toUpperCase(),
+                                style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 10,
                                   fontWeight: FontWeight.bold,
@@ -137,8 +220,7 @@ class _EventDetailPageState extends State<EventDetailPage> {
                               ),
                               const SizedBox(width: 4),
                               Text(
-                                event?['eventCategory'].toUpperCase() ??
-                                    'No Category',
+                                category.toUpperCase(),
                                 style: const TextStyle(
                                   color: AppColors.primary,
                                   fontSize: 10,
@@ -150,9 +232,9 @@ class _EventDetailPageState extends State<EventDetailPage> {
                           ),
                           const SizedBox(height: 8),
                           Text(
-                            event?['eventTitle'] ?? 'No Event Title',
-                            style: TextStyle(
-                              fontFamily: 'Poppins',
+                            (event?['eventTitle'] ?? 'No Event Title')
+                                .toString(),
+                            style: GoogleFonts.poppins(
                               fontSize: 24,
                               fontWeight: FontWeight.bold,
                             ),
@@ -160,17 +242,20 @@ class _EventDetailPageState extends State<EventDetailPage> {
                           const SizedBox(height: 8),
                           Row(
                             children: [
-                              Icon(
+                              const Icon(
                                 Icons.location_on,
                                 color: AppColors.primary,
                                 size: 12,
                               ),
-                              SizedBox(width: 4),
-                              Text(
-                                '${event?['eventVenue'] ?? 'No Location'}',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: AppColors.textMuted,
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: Text(
+                                  (event?['eventVenue'] ?? 'No Location')
+                                      .toString(),
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: AppColors.textMuted,
+                                  ),
                                 ),
                               ),
                             ],
@@ -178,23 +263,24 @@ class _EventDetailPageState extends State<EventDetailPage> {
                           const SizedBox(height: 8),
                           Row(
                             children: [
-                              Icon(
+                              const Icon(
                                 Icons.date_range,
                                 color: AppColors.primary,
                                 size: 12,
                               ),
-                              SizedBox(width: 4),
-                              Text(
-                                '${DateFormat.yMMMd().add_jm().format((event?['startDate'] as Timestamp).toDate())} -- ${DateFormat.yMMMd().add_jm().format((event?['endDate'] as Timestamp).toDate())}',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: AppColors.textMuted,
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: Text(
+                                  _formatDateRange(startDate, endDate),
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: AppColors.textMuted,
+                                  ),
                                 ),
                               ),
                             ],
                           ),
-                          SizedBox(height: 24),
-
+                          const SizedBox(height: 24),
                           Row(
                             children: [
                               Expanded(
@@ -221,17 +307,15 @@ class _EventDetailPageState extends State<EventDetailPage> {
                                       ),
                                       const SizedBox(height: 4),
                                       Text(
-                                        'RM ${event?['amountTarget'].toStringAsFixed(2) ?? '0.00'}',
-                                        style: TextStyle(
+                                        'RM ${target.toStringAsFixed(2)}',
+                                        style: const TextStyle(
                                           fontSize: 18,
                                           fontWeight: FontWeight.bold,
                                         ),
                                       ),
                                       const SizedBox(height: 8),
                                       LinearProgressIndicator(
-                                        value:
-                                            event!['amountRaised'] /
-                                            event['amountTarget'],
+                                        value: safeProgress(raised, target),
                                         backgroundColor: Colors.grey[200],
                                         color: AppColors.primary,
                                         minHeight: 6,
@@ -239,8 +323,8 @@ class _EventDetailPageState extends State<EventDetailPage> {
                                       ),
                                       const SizedBox(height: 4),
                                       Text(
-                                        'RM ${event['amountRaised'].toStringAsFixed(2) ?? '0.00'} Raised',
-                                        style: TextStyle(
+                                        'RM ${raised.toStringAsFixed(2)} Raised',
+                                        style: const TextStyle(
                                           fontSize: 10,
                                           color: AppColors.primary,
                                           fontWeight: FontWeight.bold,
@@ -274,28 +358,36 @@ class _EventDetailPageState extends State<EventDetailPage> {
                                         ),
                                       ),
                                       const SizedBox(height: 12),
-                                      RichText(
-                                        text: TextSpan(
-                                          style: const TextStyle(
-                                            fontFamily: 'Inter',
-                                            color: AppColors.textMain,
-                                            fontSize: 24,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                          children: [
-                                            TextSpan(
-                                              text: (event['listJoinedVolunteers'] ?? const []).length.toString()
-                                            ),
-                                            const TextSpan(
-                                              text: '  Approved',
-                                              style: TextStyle(
-                                                color: AppColors.primary,
-                                                fontSize: 10,
+                                      FutureBuilder<int>(
+                                        future: _volunteerCountFuture,
+                                        builder: (context, snapshot) {
+                                          final countText =
+                                              snapshot.connectionState ==
+                                                      ConnectionState.waiting &&
+                                                  !snapshot.hasData
+                                              ? '...'
+                                              : '${snapshot.data ?? 0}';
+                                          return RichText(
+                                            text: TextSpan(
+                                              style: GoogleFonts.inter(
+                                                color: AppColors.textMain,
+                                                fontSize: 24,
                                                 fontWeight: FontWeight.bold,
                                               ),
+                                              children: [
+                                                TextSpan(text: countText),
+                                                const TextSpan(
+                                                  text: '  Approved',
+                                                  style: TextStyle(
+                                                    color: AppColors.primary,
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.bold,
+                                                  ),
+                                                ),
+                                              ],
                                             ),
-                                          ],
-                                        ),
+                                          );
+                                        },
                                       ),
                                       const SizedBox(height: 8),
                                     ],
@@ -305,31 +397,28 @@ class _EventDetailPageState extends State<EventDetailPage> {
                             ],
                           ),
                           const SizedBox(height: 24),
-
-                          const Text(
+                          Text(
                             'Event Description',
-                            style: TextStyle(
-                              fontFamily: 'Poppins',
+                            style: GoogleFonts.poppins(
                               fontSize: 14,
                               fontWeight: FontWeight.bold,
                             ),
                           ),
                           const SizedBox(height: 8),
                           Text(
-                            event['eventDescription'] ??
-                                'No description available.',
-                            style: TextStyle(
+                            (event?['eventDescription'] ??
+                                    'No description available.')
+                                .toString(),
+                            style: const TextStyle(
                               fontSize: 12,
                               color: AppColors.textMuted,
                               height: 1.5,
                             ),
                           ),
-
                           const SizedBox(height: 24),
-                          const Text(
+                          Text(
                             'Required Roles',
-                            style: TextStyle(
-                              fontFamily: 'Poppins',
+                            style: GoogleFonts.poppins(
                               fontSize: 14,
                               fontWeight: FontWeight.bold,
                             ),
@@ -348,7 +437,6 @@ class _EventDetailPageState extends State<EventDetailPage> {
                   ),
                 ],
               ),
-
               Align(
                 alignment: Alignment.bottomCenter,
                 child: Container(
@@ -431,8 +519,8 @@ class _EventDetailPageState extends State<EventDetailPage> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       decoration: BoxDecoration(
-        color: AppColors.primary.withOpacity(0.1),
-        border: Border.all(color: AppColors.primary.withOpacity(0.2)),
+        color: AppColors.primary.withValues(alpha: 0.1),
+        border: Border.all(color: AppColors.primary.withValues(alpha: 0.2)),
         borderRadius: BorderRadius.circular(8),
       ),
       child: Text(

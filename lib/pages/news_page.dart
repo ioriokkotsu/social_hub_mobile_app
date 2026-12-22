@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:social_hub/models/article_model.dart';
 import 'package:social_hub/services/news_service.dart';
 import 'package:social_hub/theme/theme.dart';
+import 'package:social_hub/widgets/safe_network_image.dart';
 
 class NewsPage extends StatefulWidget {
   const NewsPage({super.key});
@@ -18,6 +19,18 @@ class _NewsPageState extends State<NewsPage> {
   void initState() {
     super.initState();
     futureNews = NewsService().fetchNews();
+  }
+
+  Future<void> _refreshNews() async {
+    final refreshed = NewsService().fetchNews();
+    setState(() {
+      futureNews = refreshed;
+    });
+    try {
+      await refreshed;
+    } catch (_) {
+      // Errors are displayed by the FutureBuilder error state.
+    }
   }
 
   String _formatDate(String dateString) {
@@ -38,10 +51,9 @@ class _NewsPageState extends State<NewsPage> {
         backgroundColor: AppColors.surface,
         elevation: 0,
         automaticallyImplyLeading: false,
-        title: const Text(
+        title: Text(
           'News Articles',
-          style: TextStyle(
-            fontFamily: 'Poppins',
+          style: GoogleFonts.poppins(
             color: AppColors.textMain,
             fontSize: 20,
             fontWeight: FontWeight.bold,
@@ -64,110 +76,215 @@ class _NewsPageState extends State<NewsPage> {
           }
 
           if (snapshot.hasError) {
-            return Center(
-              child: Text(
-                'Error loading news',
-                style: GoogleFonts.poppins(
-                  color: AppColors.textMuted,
-                  fontSize: 14,
+            final errorMessage = snapshot.error.toString().replaceFirst(
+              RegExp(r'^Exception:\s*'),
+              '',
+            );
+            return RefreshIndicator(
+              color: AppColors.primary,
+              onRefresh: _refreshNews,
+              child: LayoutBuilder(
+                builder: (context, constraints) => SingleChildScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: constraints.maxHeight,
+                    ),
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            const Icon(
+                              Icons.error_outline,
+                              size: 48,
+                              color: AppColors.textMuted,
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              'Error loading news',
+                              style: GoogleFonts.poppins(
+                                color: AppColors.textMain,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              errorMessage,
+                              textAlign: TextAlign.center,
+                              style: GoogleFonts.poppins(
+                                color: AppColors.textMuted,
+                                fontSize: 13,
+                              ),
+                            ),
+                            const SizedBox(height: 20),
+                            ElevatedButton.icon(
+                              onPressed: _refreshNews,
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: AppColors.primary,
+                                foregroundColor: Colors.white,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              icon: const Icon(Icons.refresh, size: 18),
+                              label: const Text('Retry'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
             );
           }
 
           final articles = snapshot.data ?? [];
-
-          return ListView.builder(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 85),
-            physics: const BouncingScrollPhysics(),
-            itemCount: articles.length,
-            itemBuilder: (context, index) {
-              final article = articles[index];
-
-              return Container(
-                margin: const EdgeInsets.only(bottom: 16),
-                decoration: BoxDecoration(
-                  color: AppColors.surface,
-                  borderRadius: BorderRadius.circular(24),
-                  boxShadow: softShadow,
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (article.imageUrl.isNotEmpty)
-                        ClipRRect(
-                          borderRadius: const BorderRadius.only(
-                            topLeft: Radius.circular(24),
-                            topRight: Radius.circular(24),
-                          ),
-                          child: Image.network(
-                            article.imageUrl,
-                            height: 200,
-                            width: double.infinity,
-                            fit: BoxFit.cover,
-                            errorBuilder: (context, error, stackTrace) {
-                              return Container(
-                                height: 200,
-                                color: AppColors.gray100,
-                              );
-                            },
-                          ),
-                        ),
-                      Padding(
-                        padding: const EdgeInsets.all(16),
+          if (articles.isEmpty) {
+            return RefreshIndicator(
+              color: AppColors.primary,
+              onRefresh: _refreshNews,
+              child: LayoutBuilder(
+                builder: (context, constraints) => SingleChildScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: constraints.maxHeight,
+                    ),
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
                         child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
                           children: [
+                            const Icon(
+                              Icons.article_outlined,
+                              size: 48,
+                              color: AppColors.textMuted,
+                            ),
+                            const SizedBox(height: 12),
                             Text(
-                              article.title,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
+                              'No news articles available',
                               style: GoogleFonts.poppins(
+                                color: AppColors.textMain,
                                 fontSize: 16,
                                 fontWeight: FontWeight.w600,
-                                color: AppColors.textMain,
                               ),
                             ),
                             const SizedBox(height: 8),
                             Text(
-                              article.description,
-                              maxLines: 3,
-                              overflow: TextOverflow.ellipsis,
+                              'Pull down to refresh and try again.',
+                              textAlign: TextAlign.center,
                               style: GoogleFonts.poppins(
-                                fontSize: 13,
                                 color: AppColors.textMuted,
-                                fontWeight: FontWeight.w400,
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 6,
-                              ),
-                              decoration: BoxDecoration(
-                                color: AppColors.primary.withValues(alpha: 0.5),
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Text(
-                                _formatDate(article.publishedAt),
-                                style: GoogleFonts.poppins(
-                                  fontSize: 12,
-                                  color: AppColors.textMain,
-                                  fontWeight: FontWeight.w500,
-                                ),
+                                fontSize: 13,
                               ),
                             ),
                           ],
                         ),
                       ),
-                    ],
+                    ),
                   ),
                 ),
-              );
-            },
+              ),
+            );
+          }
+
+          return RefreshIndicator(
+            color: AppColors.primary,
+            onRefresh: _refreshNews,
+            child: ListView.builder(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 85),
+              physics: const AlwaysScrollableScrollPhysics(
+                parent: BouncingScrollPhysics(),
+              ),
+              itemCount: articles.length,
+              itemBuilder: (context, index) {
+                final article = articles[index];
+
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 16),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(24),
+                    boxShadow: softShadow,
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (article.imageUrl.isNotEmpty)
+                          SafeNetworkImage(
+                            imageUrl: article.imageUrl,
+                            height: 200,
+                            width: double.infinity,
+                            fit: BoxFit.cover,
+                            borderRadius: const BorderRadius.only(
+                              topLeft: Radius.circular(24),
+                              topRight: Radius.circular(24),
+                            ),
+                            backgroundColor: AppColors.gray100,
+                          ),
+                        Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                article.title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.poppins(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.textMain,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                article.description,
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.poppins(
+                                  fontSize: 13,
+                                  color: AppColors.textMuted,
+                                  fontWeight: FontWeight.w400,
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.primary.withValues(
+                                    alpha: 0.5,
+                                  ),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Text(
+                                  _formatDate(article.publishedAt),
+                                  style: GoogleFonts.poppins(
+                                    fontSize: 12,
+                                    color: AppColors.textMain,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
           );
         },
       ),

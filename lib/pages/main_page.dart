@@ -55,28 +55,11 @@ class _MainPageState extends State<MainPage> {
                       currentIndex = index;
                     });
                   },
-                  isDrawerOpen: isDrawerOpen,
                 ),
               ),
             ),
           ],
         ),
-
-        
-        
-        
-        
-        
-        
-        
-        
-        
-        
-        
-        
-        
-        
-        
       ),
     );
   }

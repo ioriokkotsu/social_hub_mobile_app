@@ -2,12 +2,13 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:social_hub/component/drawer.dart';
+import 'package:social_hub/component/header.dart';
 import 'package:social_hub/pages/community_project_page.dart';
 import 'package:social_hub/pages/project_detail_page.dart';
-import 'package:social_hub/services/auth_service.dart';
 import 'package:social_hub/services/stream_builder.dart';
 import 'package:social_hub/theme/theme.dart';
-import 'package:social_hub/component/header.dart';
+import 'package:social_hub/utils/firestore_helpers.dart';
+import 'package:social_hub/widgets/safe_network_image.dart';
 
 class HomePage extends StatefulWidget {
   final Function(bool) onDrawerChanged;
@@ -19,16 +20,24 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
+  static const List<String> _visibleStatuses = [
+    'Active',
+    'Closing Soon',
+    'Past',
+    'Completed',
+    'Closed',
+  ];
+
   bool isDrawerOpen = false;
+  late final Stream<QuerySnapshot<Map<String, dynamic>>> _communityEventsStream;
 
   @override
   void initState() {
     super.initState();
-  }
-
-  @override
-  void dispose() {
-    super.dispose();
+    _communityEventsStream = FirebaseFirestore.instance
+        .collection('communityEvents')
+        .where('status', whereIn: _visibleStatuses)
+        .snapshots();
   }
 
   @override
@@ -36,59 +45,6 @@ class _HomePageState extends State<HomePage> {
     return GestureDetector(
       onTap: () => FocusScope.of(context).unfocus(),
       child: Scaffold(
-        
-        
-        
-        
-        
-        
-        
-        
-
-        
-        
-        
-
-        
-        
-        
-
-        
-        
-
-        
-        
-
-        
-        
-        
-        
-        
-        
-
-        
-
-        
-
-        
-
-        
-
-        
-        
-        
-        
-        
-
-        
-
-        
-        
-        
-        
-        
-        
-        
         backgroundColor: AppColors.appBg,
         drawer: DrawerSideBar(),
         onDrawerChanged: (isOpen) {
@@ -106,7 +62,6 @@ class _HomePageState extends State<HomePage> {
                 padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
                 physics: const BouncingScrollPhysics(),
                 children: [
-                  
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     crossAxisAlignment: CrossAxisAlignment.end,
@@ -123,7 +78,7 @@ class _HomePageState extends State<HomePage> {
                         onTap: () {
                           Navigator.push(
                             context,
-                            createSlideRoute(CommunityProjectsPage()),
+                            createSlideRoute(const CommunityProjectsPage()),
                           );
                         },
                         child: Text(
@@ -139,44 +94,41 @@ class _HomePageState extends State<HomePage> {
                   ),
                   Padding(
                     padding: const EdgeInsets.only(bottom: 30.0),
-                    child:
-                        FirestoreStreamBuilder<
-                          QuerySnapshot<Map<String, dynamic>>
-                        >(
-                          width: 331.4,
-                          height: 160,
-                          stream: AuthService().getCollectionStream(
-                            'communityEvents'
-                          ),
-                          builder: (snapshot) {
-                            final docs = snapshot.docs;
-                            return ListView.builder(
-                              shrinkWrap: true,
-                              physics: const NeverScrollableScrollPhysics(),
-                              itemCount: docs.length,
-                              itemBuilder: (context, index) {
-                                final doc = docs[index].data();
-                                return Column(
-                                  children: [
-                                    card(
-                                      context,
-                                      doc['eventTitle'] ?? 'No Title',
-                                      doc['eventDescription'] ??
-                                          'No description available',
-                                      doc['amountRaised'] ?? 0,
-                                      doc['amountTarget'] ?? 0,
-                                      docs[index].id,
-                                      doc['eventCategory'] ?? 'Uncategorized',
-                                      doc['eventImageURL'] ??
-                                          'https://images.unsplash.com/photo-1506744038136-46273834b3fb?ixlib=rb-4.0.3&ixid=M3wxMjA3fDB8MHxzZWFyY2h8Mnx8cHJvamVjdHxlbnwwfHwwfHx8MA%3D%3D&auto=format&fit=crop&w=800&q=60',
-                                    ),
-                                    const SizedBox(height: 16),
-                                  ],
-                                );
-                              },
+                    child: FirestoreStreamBuilder<
+                      QuerySnapshot<Map<String, dynamic>>
+                    >(
+                      width: 331.4,
+                      height: 160,
+                      stream: _communityEventsStream,
+                      builder: (snapshot) {
+                        final docs = snapshot.docs;
+                        return ListView.builder(
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          itemCount: docs.length,
+                          itemBuilder: (context, index) {
+                            final doc = docs[index].data();
+                            return Column(
+                              children: [
+                                card(
+                                  context,
+                                  doc['eventTitle']?.toString() ?? 'No Title',
+                                  doc['eventDescription']?.toString() ??
+                                      'No description available',
+                                  asDouble(doc['amountRaised']),
+                                  asDouble(doc['amountTarget']),
+                                  docs[index].id,
+                                  doc['eventCategory']?.toString() ??
+                                      'Uncategorized',
+                                  eventImageUrl(doc),
+                                ),
+                                const SizedBox(height: 16),
+                              ],
                             );
                           },
-                        ),
+                        );
+                      },
+                    ),
                   ),
                 ],
               ),
@@ -198,6 +150,11 @@ Widget card(
   String eventCategory,
   String eventImageURL,
 ) {
+  final progress = safeProgress(amountRaised, amountTarget);
+  final percentFunded = amountTarget > 0
+      ? ((amountRaised / amountTarget) * 100).round()
+      : 0;
+
   return GestureDetector(
     onTap: () {
       Navigator.push(
@@ -225,8 +182,8 @@ Widget card(
             clipBehavior: Clip.hardEdge,
             child: Stack(
               children: [
-                Image.network(
-                  eventImageURL,
+                SafeNetworkImage(
+                  imageUrl: eventImageURL,
                   fit: BoxFit.cover,
                   width: double.infinity,
                   height: double.infinity,
@@ -295,9 +252,7 @@ Widget card(
                 child: SizedBox(
                   height: 6,
                   child: LinearProgressIndicator(
-                    value: amountTarget > 0
-                        ? (amountRaised / amountTarget).clamp(0, 1)
-                        : 0,
+                    value: progress,
                     borderRadius: BorderRadius.circular(4),
                     backgroundColor: Colors.grey[200],
                     valueColor: const AlwaysStoppedAnimation(AppColors.primary),
@@ -306,7 +261,7 @@ Widget card(
               ),
               const SizedBox(width: 12),
               Text(
-                '${(amountTarget > 0 ? (amountRaised / amountTarget) * 100 : 0).round()}% Funded',
+                '$percentFunded% Funded',
                 style: GoogleFonts.poppins(
                   color: AppColors.primary,
                   fontSize: 13.4,

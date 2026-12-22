@@ -1,11 +1,13 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:social_hub/services/auth_service.dart';
 import 'package:social_hub/services/future_builder.dart';
 import 'package:social_hub/theme/theme.dart';
+import 'package:social_hub/utils/firestore_helpers.dart';
 
 class VolunteerApplicationPage extends StatefulWidget {
-  final dynamic eventID;
+  final String eventID;
   final DocumentReference ngoRef;
 
   const VolunteerApplicationPage({
@@ -20,27 +22,196 @@ class VolunteerApplicationPage extends StatefulWidget {
 }
 
 class _VolunteerApplicationPageState extends State<VolunteerApplicationPage> {
+  static const String _defaultRole = 'General Volunteer';
+  static const int _maxMotivationLength = 2000;
+
   String _selectedRole = '';
   bool _agreedToTerms = false;
-  final TextEditingController _motivationTextController = TextEditingController();
+  bool _isSubmitting = false;
+  final TextEditingController _motivationTextController =
+      TextEditingController();
 
-  late Future<dynamic> eventFuture;
-  late Future<dynamic> ngoData;
+  late final Future<Map<String, dynamic>?> _eventFuture;
+  late final Future<Map<String, dynamic>?> _ngoFuture;
 
   @override
   void initState() {
     super.initState();
-    eventFuture = AuthService().getCollectionData(
+    _eventFuture = AuthService().getCollectionData(
       widget.eventID,
-      "communityEvents",
+      'communityEvents',
     );
-    ngoData = AuthService().getCollectionData(widget.ngoRef, "ngo");
+    _ngoFuture = AuthService().getCollectionData(widget.ngoRef, 'ngo');
+  }
+
+  @override
+  void dispose() {
+    _motivationTextController.dispose();
+    super.dispose();
+  }
+
+  String _sanitizeHttpsUrl(dynamic raw) {
+    if (raw is! String) {
+      return '';
+    }
+    if (raw.isEmpty) {
+      return '';
+    }
+    return (raw.toLowerCase().startsWith('https://') && isValidHttpUrl(raw))
+        ? raw
+        : '';
+  }
+
+  Future<void> _submitApplication(Map<String, dynamic>? event) async {
+    if (_isSubmitting) return;
+
+    if (!_agreedToTerms) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please agree to the Terms and Conditions first.'),
+          backgroundColor: AppColors.red500,
+        ),
+      );
+      return;
+    }
+
+    final motivation = _motivationTextController.text.trim();
+    if (motivation.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please enter your motivation before submitting.'),
+          backgroundColor: AppColors.red500,
+        ),
+      );
+      return;
+    }
+    if (motivation.length > _maxMotivationLength) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Motivation must be $_maxMotivationLength characters or fewer.',
+          ),
+          backgroundColor: AppColors.red500,
+        ),
+      );
+      return;
+    }
+
+    final currentUser = AuthService().currentUser;
+    if (currentUser == null || currentUser.uid.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please sign in to submit an application.'),
+          backgroundColor: AppColors.red500,
+        ),
+      );
+      return;
+    }
+
+    final initialRoles = _getRequiredRoles(event);
+    final initialRole = _getSelectedRole(initialRoles);
+    if (initialRoles.isNotEmpty &&
+        (initialRole.isEmpty || !initialRoles.contains(initialRole))) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please select a role to apply for.'),
+          backgroundColor: AppColors.red500,
+        ),
+      );
+      return;
+    }
+
+    setState(() => _isSubmitting = true);
+
+    try {
+      final firestore = FirebaseFirestore.instance;
+      final eventRef = firestore
+          .collection('communityEvents')
+          .doc(widget.eventID);
+      final eventDoc = await eventRef.get();
+      if (!eventDoc.exists) {
+        throw Exception('Event not found.');
+      }
+      final freshEventData = eventDoc.data();
+      final eventStatus = freshEventData?['status']?.toString() ?? '';
+      if (eventStatus != 'Active' && eventStatus != 'Closing Soon') {
+        throw Exception('Applications are closed for this project.');
+      }
+
+      final freshRoles = _getRequiredRoles(freshEventData);
+      final roleApplied = _getSelectedRole(freshRoles);
+      if (freshRoles.isNotEmpty && !freshRoles.contains(roleApplied)) {
+        throw Exception('Please select one of the available roles.');
+      }
+      if (freshRoles.isEmpty && roleApplied != _defaultRole) {
+        throw Exception('Invalid role selection.');
+      }
+
+      final userData = await AuthService().getUserData(currentUser.uid);
+      if (userData == null) {
+        throw Exception('User profile not found.');
+      }
+
+      final applicantName = userData['displayName'] is String
+          ? userData['displayName'] as String
+          : '';
+      final applicantOccupation = userData['occupation'] is String
+          ? userData['occupation'] as String
+          : '';
+      final applicantEmail = userData['email'] is String
+          ? userData['email'] as String
+          : '';
+      final applicantPhone = userData['contactNumber'] is String
+          ? userData['contactNumber'] as String
+          : '';
+      final applicantProfileURL = _sanitizeHttpsUrl(userData['profileURL']);
+
+      final data = {
+        'ngoID': widget.ngoRef,
+        'eventID': eventRef,
+        'roleApplied': roleApplied,
+        'status': 'Pending',
+        'submittedAt': FieldValue.serverTimestamp(),
+        'userID': firestore.collection('users').doc(currentUser.uid),
+        'motivationText': motivation,
+        'applicantName': applicantName,
+        'applicantOccupation': applicantOccupation,
+        'applicantProfileURL': applicantProfileURL,
+        'applicantEmail': applicantEmail,
+        'applicantPhone': applicantPhone,
+      };
+      final appRef = firestore
+          .collection('volunteerApplication')
+          .doc('${widget.eventID}_${currentUser.uid}');
+      await appRef.set(data);
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Successfully submitted application.'),
+          backgroundColor: Color.fromARGB(255, 154, 239, 68),
+        ),
+      );
+      Navigator.of(context).pop();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Error submitting application: $e'),
+          backgroundColor: AppColors.red500,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return FirestoreFutureBuilder(
-      future: eventFuture,
+    return FirestoreFutureBuilder<Map<String, dynamic>?>(
+      future: _eventFuture,
       builder: (event) {
         return Scaffold(
           backgroundColor: AppColors.surface,
@@ -50,10 +221,9 @@ class _VolunteerApplicationPageState extends State<VolunteerApplicationPage> {
             elevation: 0,
             iconTheme: const IconThemeData(color: AppColors.textMuted),
             titleSpacing: 0,
-            title: const Text(
+            title: Text(
               'Volunteer Application',
-              style: TextStyle(
-                fontFamily: 'Poppins',
+              style: GoogleFonts.poppins(
                 color: AppColors.textMain,
                 fontSize: 18,
                 fontWeight: FontWeight.bold,
@@ -67,21 +237,20 @@ class _VolunteerApplicationPageState extends State<VolunteerApplicationPage> {
                   padding: const EdgeInsets.all(24),
                   physics: const BouncingScrollPhysics(),
                   children: [
-                    
                     Container(
                       padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
                         color: AppColors.appBg,
                         borderRadius: BorderRadius.circular(16),
                         border: Border.all(
-                          color: AppColors.primary.withOpacity(0.1),
+                          color: AppColors.primary.withValues(alpha: 0.1),
                         ),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            event?['eventTitle'] ?? 'Project Title',
+                            event?['eventTitle']?.toString() ?? 'Project Title',
                             style: const TextStyle(
                               fontWeight: FontWeight.w600,
                               fontSize: 14,
@@ -89,38 +258,40 @@ class _VolunteerApplicationPageState extends State<VolunteerApplicationPage> {
                             ),
                           ),
                           const SizedBox(height: 4),
-                          FirestoreFutureBuilder(
-                            future: ngoData,
+                          FirestoreFutureBuilder<Map<String, dynamic>?>(
+                            future: _ngoFuture,
+                            empty: const Text(
+                              'Organizing NGO',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: AppColors.textMuted,
+                              ),
+                            ),
                             builder: (ngo) {
                               return Text(
-                                ngo?['ngoName'] ?? 'Organizing NGO',
+                                ngoDisplayName(ngo, 'Organizing NGO'),
                                 style: const TextStyle(
                                   fontSize: 12,
                                   color: AppColors.textMuted,
                                 ),
                               );
-                            }
+                            },
                           ),
                         ],
                       ),
                     ),
                     const SizedBox(height: 24),
-
-                    
                     _buildLabel('Motivation'),
                     _buildTextField(
                       hint: 'Why do you want to join this project?',
                       maxLines: 3,
+                      maxLength: _maxMotivationLength,
                       controller: _motivationTextController,
                     ),
                     const SizedBox(height: 20),
-
-                    
                     _buildLabel('Available Roles'),
                     _buildDropdown(_getRequiredRoles(event)),
                     const SizedBox(height: 24),
-
-                    
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -134,24 +305,25 @@ class _VolunteerApplicationPageState extends State<VolunteerApplicationPage> {
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(4),
                             ),
-                            onChanged: (bool? value) {
-                              setState(() {
-                                _agreedToTerms = value ?? false;
-                              });
-                            },
+                            onChanged: _isSubmitting
+                                ? null
+                                : (bool? value) {
+                                    setState(() {
+                                      _agreedToTerms = value ?? false;
+                                    });
+                                  },
                           ),
                         ),
                         const SizedBox(width: 12),
                         Expanded(
                           child: RichText(
-                            text: const TextSpan(
-                              style: TextStyle(
-                                fontFamily: 'Inter',
+                            text: TextSpan(
+                              style: GoogleFonts.inter(
                                 fontSize: 12,
                                 color: AppColors.textMuted,
                                 height: 1.5,
                               ),
-                              children: [
+                              children: const [
                                 TextSpan(text: 'I agree to the '),
                                 TextSpan(
                                   text: 'Volunteer Terms and Conditions',
@@ -174,8 +346,6 @@ class _VolunteerApplicationPageState extends State<VolunteerApplicationPage> {
                   ],
                 ),
               ),
-
-              
               Container(
                 padding: const EdgeInsets.all(24),
                 decoration: const BoxDecoration(
@@ -189,62 +359,9 @@ class _VolunteerApplicationPageState extends State<VolunteerApplicationPage> {
                   ],
                 ),
                 child: ElevatedButton(
-                  onPressed: () {
-                    if (!_agreedToTerms) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                            'Please agree to the Terms and Conditions first.',
-                          ),
-                          backgroundColor: AppColors.red500,
-                        ),
-                      );
-                      return;
-                    }
-
-                    try {
-                      final availableRoles = _getRequiredRoles(event);
-                      final roleApplied = _getSelectedRole(availableRoles);
-
-                      var data = {
-                        'ngoID': widget.ngoRef,
-                        'eventID': FirebaseFirestore.instance
-                            .collection('communityEvents')
-                            .doc(widget.eventID),
-                        'roleApplied': roleApplied,
-                        'status': 'Pending',
-                        'submittedAt': FieldValue.serverTimestamp(),
-                        'userID': FirebaseFirestore.instance
-                            .collection('users')
-                            .doc(AuthService().currentUser?.uid),
-                        'motivationText': _motivationTextController.text,
-                      };
-                      AuthService().addDocToCollection(
-                        'volunteerApplication',
-                        data,
-                      );
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text('Successfully submitted application.'),
-                          backgroundColor: const Color.fromARGB(
-                            255,
-                            154,
-                            239,
-                            68,
-                          ),
-                        ),
-                      );
-                      Navigator.of(context).pop();
-                    } catch (e) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text('Error submitting application: $e'),
-                          backgroundColor: AppColors.red500,
-                        ),
-                      );
-                      return;
-                    }
-                  },
+                  onPressed: _isSubmitting
+                      ? null
+                      : () => _submitApplication(event),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.primary,
                     padding: const EdgeInsets.symmetric(vertical: 16),
@@ -253,14 +370,23 @@ class _VolunteerApplicationPageState extends State<VolunteerApplicationPage> {
                     ),
                     minimumSize: const Size(double.infinity, 0),
                   ),
-                  child: const Text(
-                    'Submit Application',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
+                  child: _isSubmitting
+                      ? const SizedBox(
+                          height: 20,
+                          width: 20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Text(
+                          'Submit Application',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
                 ),
               ),
             ],
@@ -285,7 +411,7 @@ class _VolunteerApplicationPageState extends State<VolunteerApplicationPage> {
     );
   }
 
-  List<String> _getRequiredRoles(dynamic event) {
+  List<String> _getRequiredRoles(Map<String, dynamic>? event) {
     final requiredRoles = event?['requiredRoles'];
 
     if (requiredRoles is! List) {
@@ -301,7 +427,7 @@ class _VolunteerApplicationPageState extends State<VolunteerApplicationPage> {
 
   String _getSelectedRole(List<String> availableRoles) {
     if (availableRoles.isEmpty) {
-      return '';
+      return _defaultRole;
     }
 
     if (_selectedRole.isNotEmpty && availableRoles.contains(_selectedRole)) {
@@ -312,6 +438,9 @@ class _VolunteerApplicationPageState extends State<VolunteerApplicationPage> {
   }
 
   Widget _buildDropdown(List<String> availableRoles) {
+    final items = availableRoles.isEmpty
+        ? const <String>[_defaultRole]
+        : availableRoles;
     final selectedRole = _getSelectedRole(availableRoles);
 
     return Container(
@@ -324,34 +453,37 @@ class _VolunteerApplicationPageState extends State<VolunteerApplicationPage> {
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String>(
           isExpanded: true,
-          value: availableRoles.isEmpty ? null : selectedRole,
+          value: selectedRole,
           icon: const Icon(
             Icons.keyboard_arrow_down,
             color: AppColors.textMuted,
           ),
-          style: const TextStyle(
-            fontFamily: 'Inter',
+          style: GoogleFonts.inter(
             fontSize: 14,
             fontWeight: FontWeight.w500,
             color: AppColors.textMain,
           ),
-          items: availableRoles.map((String value) {
-            return DropdownMenuItem<String>(
-              value: value,
-              child: Text(value),
-            );
+          items: items.map((String value) {
+            return DropdownMenuItem<String>(value: value, child: Text(value));
           }).toList(),
-          onChanged: (String? newValue) {
-            setState(() {
-              _selectedRole = newValue ?? '';
-            });
-          },
+          onChanged: (_isSubmitting || availableRoles.isEmpty)
+              ? null
+              : (String? newValue) {
+                  setState(() {
+                    _selectedRole = newValue ?? '';
+                  });
+                },
         ),
       ),
     );
   }
 
-  Widget _buildTextField({required String hint, int maxLines = 1, required TextEditingController controller}) {
+  Widget _buildTextField({
+    required String hint,
+    int maxLines = 1,
+    int? maxLength,
+    required TextEditingController controller,
+  }) {
     return Container(
       decoration: BoxDecoration(
         color: AppColors.appBg,
@@ -361,7 +493,9 @@ class _VolunteerApplicationPageState extends State<VolunteerApplicationPage> {
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: TextField(
         controller: controller,
+        enabled: !_isSubmitting,
         maxLines: maxLines,
+        maxLength: maxLength,
         style: const TextStyle(
           fontSize: 14,
           fontWeight: FontWeight.w500,

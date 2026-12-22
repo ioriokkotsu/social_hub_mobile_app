@@ -8,116 +8,148 @@ import 'package:social_hub/pages/volunteer_dashboard.dart';
 import 'package:social_hub/services/auth_service.dart';
 import 'package:social_hub/services/future_builder.dart';
 import 'package:social_hub/theme/theme.dart';
+import 'package:social_hub/widgets/safe_network_image.dart';
 
-class DrawerSideBar extends StatelessWidget {
+class DrawerSideBar extends StatefulWidget {
   const DrawerSideBar({super.key});
 
-  Future<void> signOut(BuildContext context) async {
-    await AuthService().signOut();
-    Navigator.push(context, createSlideRoute(const RoleSelectionPage()));
+  @override
+  State<DrawerSideBar> createState() => _DrawerSideBarState();
+}
+
+class _DrawerSideBarState extends State<DrawerSideBar> {
+  final AuthService _authService = AuthService();
+  Future<DocumentSnapshot<Map<String, dynamic>>>? _userFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    final uid = _authService.currentUser?.uid;
+    if (uid != null && uid.isNotEmpty) {
+      _userFuture = FirebaseFirestore.instance
+          .collection('users')
+          .doc(uid)
+          .get();
+    }
+  }
+
+  Future<void> _signOut(BuildContext context) async {
+    await _authService.signOut();
+    if (!context.mounted) {
+      return;
+    }
+    Navigator.pushAndRemoveUntil(
+      context,
+      createSlideRoute(const RoleSelectionPage()),
+      (_) => false,
+    );
+  }
+
+  Widget _buildHeaderContent({
+    required String displayName,
+    required String occupation,
+    String? profileUrl,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          margin: const EdgeInsets.only(bottom: 12),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(color: AppColors.primary, width: 2),
+          ),
+          child: SafeAvatar(
+            imageUrl: profileUrl,
+            radius: 30,
+            fallbackText: displayName,
+            backgroundColor: AppColors.primary.withValues(alpha: 0.15),
+            textColor: AppColors.primary,
+          ),
+        ),
+        Text(
+          displayName,
+          style: GoogleFonts.poppins(
+            color: AppColors.textMain,
+            fontSize: 18,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          occupation,
+          style: GoogleFonts.poppins(
+            color: AppColors.textMuted,
+            fontSize: 14,
+          ),
+        ),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final userFuture = _userFuture;
+
     return Drawer(
       backgroundColor: AppColors.surface,
       width: MediaQuery.sizeOf(context).width * 0.75,
-
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.only(
           topRight: Radius.circular(36),
           bottomRight: Radius.circular(36),
         ),
       ),
-
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Container(
             color: AppColors.primary.withValues(alpha: 0.1),
             padding: const EdgeInsets.fromLTRB(24, 48, 24, 24),
-
-            child: FirestoreFutureBuilder(
-              future: FirebaseFirestore.instance
-                  .collection('users')
-                  .doc(AuthService().currentUser!.uid)
-                  .get(),
-              builder: (user) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      width: 64,
-                      height: 64,
-                      margin: const EdgeInsets.only(bottom: 12),
-
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-
-                        border: Border.all(color: AppColors.primary, width: 2),
-
-                        image: DecorationImage(
-                          image: NetworkImage(
-                            user['profileURL'] ??
-                                'https://ui-avatars.com/api/?name=F&background=0D8ABC&color=fff&size=128',
-                          ),
-                          fit: BoxFit.cover,
-                        ),
-                      ),
+            child: userFuture == null
+                ? _buildHeaderContent(
+                    displayName: 'Guest',
+                    occupation: 'Not signed in',
+                  )
+                : FirestoreFutureBuilder<
+                    DocumentSnapshot<Map<String, dynamic>>
+                  >(
+                    future: userFuture,
+                    empty: _buildHeaderContent(
+                      displayName: 'User Name',
+                      occupation: 'Occupation',
                     ),
-
-                    Text(
-                      user['displayName'] ?? 'User Name',
-                      style: GoogleFonts.poppins(
-                        color: AppColors.textMain,
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                      ),
+                    errorBuilder: (_) => _buildHeaderContent(
+                      displayName: 'User Name',
+                      occupation: 'Unable to load profile',
                     ),
-
-                    const SizedBox(height: 4),
-
-                    Text(
-                      user['occupation'] ?? 'Occupation',
-                      style: GoogleFonts.poppins(
-                        color: AppColors.textMuted,
-                        fontSize: 14,
-                      ),
-                    ),
-                  ],
-                );
-              },
-            ),
+                    builder: (snapshot) {
+                      final data = snapshot.data();
+                      final rawName = data?['displayName']?.toString().trim();
+                      final rawOccupation = data?['occupation']
+                          ?.toString()
+                          .trim();
+                      final displayName =
+                          (rawName != null && rawName.isNotEmpty)
+                          ? rawName
+                          : 'User Name';
+                      final occupation =
+                          (rawOccupation != null && rawOccupation.isNotEmpty)
+                          ? rawOccupation
+                          : 'Occupation';
+                      return _buildHeaderContent(
+                        displayName: displayName,
+                        occupation: occupation,
+                        profileUrl: data?['profileURL']?.toString(),
+                      );
+                    },
+                  ),
           ),
           Expanded(
             child: ListView(
               padding: const EdgeInsets.all(16),
               physics: const BouncingScrollPhysics(),
-
               children: [
-                
-                
-                
-                
-                
-                
-                
-                
-                
-                
-                
-                
-                
-                
-                
-                
-                
-                
-                
-                
-                
-                
-                
                 const SizedBox(height: 8),
                 drawerItem(
                   icon: Icons.event_outlined,
@@ -125,7 +157,7 @@ class DrawerSideBar extends StatelessWidget {
                   label: 'Community Events',
                   onTap: () => Navigator.push(
                     context,
-                    createSlideRoute(CommunityProjectsPage()),
+                    createSlideRoute(const CommunityProjectsPage()),
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -135,7 +167,7 @@ class DrawerSideBar extends StatelessWidget {
                   label: 'My Volunteer Dashboard',
                   onTap: () => Navigator.push(
                     context,
-                    createSlideRoute(VolunteerDashboardPage()),
+                    createSlideRoute(const VolunteerDashboardPage()),
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -145,34 +177,24 @@ class DrawerSideBar extends StatelessWidget {
                   label: 'My Donation History',
                   onTap: () => Navigator.push(
                     context,
-                    createSlideRoute(DonationHistoryPage()),
+                    createSlideRoute(const DonationHistoryPage()),
                   ),
                 ),
                 Padding(
-                  padding: EdgeInsets.symmetric(vertical: 8),
+                  padding: const EdgeInsets.symmetric(vertical: 8),
                   child: Divider(color: Colors.grey[300], thickness: 1),
                 ),
-                
-                
-                
-                
-                
-                
-                
-                
-                
-                
               ],
             ),
           ),
           Padding(
             padding: const EdgeInsets.all(16.0),
             child: drawerItem(
-              onTap: () => signOut(context),
+              onTap: () => _signOut(context),
               icon: Icons.logout,
-              iconColor: Color(0xFFEF4444),
+              iconColor: const Color(0xFFEF4444),
               label: 'Logout',
-              textColor: Color(0xFFEF4444),
+              textColor: const Color(0xFFEF4444),
               fontWeight: FontWeight.bold,
             ),
           ),
@@ -199,17 +221,19 @@ Widget drawerItem({
       highlightColor: AppColors.primary.withValues(alpha: 0.5),
       splashColor: AppColors.primary.withValues(alpha: 0.3),
       child: Padding(
-        padding: EdgeInsets.all(12),
+        padding: const EdgeInsets.all(12),
         child: Row(
           children: [
             Icon(icon, color: iconColor, size: 20),
             const SizedBox(width: 12),
-            Text(
-              label,
-              style: GoogleFonts.inter(
-                color: textColor,
-                fontSize: 16,
-                fontWeight: fontWeight,
+            Expanded(
+              child: Text(
+                label,
+                style: GoogleFonts.inter(
+                  color: textColor,
+                  fontSize: 16,
+                  fontWeight: fontWeight,
+                ),
               ),
             ),
           ],

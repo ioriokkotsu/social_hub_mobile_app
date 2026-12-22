@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:social_hub/auth/sign_in_page.dart';
 import 'package:social_hub/theme/theme.dart';
 
@@ -10,17 +11,14 @@ class RoleSelectionPage extends StatelessWidget {
     return Scaffold(
       backgroundColor: AppColors.appBg,
       appBar: AppBar(
-        leading: const SizedBox(
-          height: 0,
-        ),
+        automaticallyImplyLeading: false,
         backgroundColor: AppColors.appBg,
         elevation: 0,
-        title: const Text(
+        title: Text(
           'Choose Role',
-          style: TextStyle(
+          style: GoogleFonts.poppins(
             color: AppColors.textMain,
             fontWeight: FontWeight.bold,
-            fontFamily: 'Poppins',
           ),
         ),
         iconTheme: const IconThemeData(color: AppColors.textMain),
@@ -31,19 +29,21 @@ class RoleSelectionPage extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 'Continue as',
-                style: TextStyle(
-                  fontFamily: 'Poppins',
+                style: GoogleFonts.poppins(
                   fontSize: 28,
                   fontWeight: FontWeight.bold,
                   color: AppColors.textMain,
                 ),
               ),
               const SizedBox(height: 8),
-              const Text(
+              Text(
                 'Select your account type before login.',
-                style: TextStyle(color: AppColors.textMuted, fontSize: 14),
+                style: GoogleFonts.inter(
+                  color: AppColors.textMuted,
+                  fontSize: 14,
+                ),
               ),
               const SizedBox(height: 32),
               _RoleCard(
@@ -59,6 +59,7 @@ class RoleSelectionPage extends StatelessWidget {
               _RoleCard(
                 title: 'NGO',
                 subtitle: 'Manage projects and volunteer requests.',
+                caption: 'NGO accounts are provided by administrators.',
                 icon: Icons.business,
                 onTap: () => Navigator.push(
                   context,
@@ -79,10 +80,12 @@ class _RoleCard extends StatelessWidget {
     required this.subtitle,
     required this.icon,
     required this.onTap,
+    this.caption,
   });
 
   final String title;
   final String subtitle;
+  final String? caption;
   final IconData icon;
   final VoidCallback onTap;
 
@@ -118,25 +121,50 @@ class _RoleCard extends StatelessWidget {
                   children: [
                     Text(
                       title,
-                      style: const TextStyle(
+                      style: GoogleFonts.poppins(
                         fontSize: 16,
                         fontWeight: FontWeight.w700,
                         color: AppColors.textMain,
-                        fontFamily: 'Poppins',
                       ),
                     ),
                     const SizedBox(height: 2),
                     Text(
                       subtitle,
-                      style: const TextStyle(
+                      style: GoogleFonts.inter(
                         fontSize: 13,
                         color: AppColors.textMuted,
                       ),
                     ),
+                    if (caption != null) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.info_outline_rounded,
+                            size: 13,
+                            color: AppColors.textMuted,
+                          ),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              caption!,
+                              style: GoogleFonts.inter(
+                                fontSize: 11.5,
+                                color: AppColors.textMuted,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),
-              const Icon(Icons.arrow_forward_ios_rounded, size: 16, color: AppColors.textMuted),
+              const Icon(
+                Icons.arrow_forward_ios_rounded,
+                size: 16,
+                color: AppColors.textMuted,
+              ),
             ],
           ),
         ),

@@ -1,72 +1,57 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
-Future<List<DocumentSnapshot>> searchEvents(
+Future<List<DocumentSnapshot<Map<String, dynamic>>>> searchEvents(
   String keyword,
   String searchBy,
-  BuildContext context,
-  String? eventCategory
+  String? eventCategory,
 ) async {
-  bool isAll = eventCategory == 'All';
-  if (keyword.trim().isEmpty) {
-    QuerySnapshot snapshot = await FirebaseFirestore.instance
-        .collection('communityEvents')
-        .where('eventCategory', isEqualTo: isAll ? null : eventCategory)
-        .get();
-    return snapshot.docs;
-  }
   try {
-    String searchKeyword = keyword.toLowerCase();
-
-    QuerySnapshot querySnapshot = await FirebaseFirestore.instance
+    Query<Map<String, dynamic>> query = FirebaseFirestore.instance
         .collection('communityEvents')
-        .where('eventCategory', isEqualTo: isAll ? null : eventCategory)
-        .get();
+        .where(
+          'status',
+          whereIn: const [
+            'Active',
+            'Closing Soon',
+            'Past',
+            'Completed',
+            'Closed',
+          ],
+        );
 
-    List<DocumentSnapshot> matchedEvents = [];
+    if (eventCategory != null &&
+        eventCategory.isNotEmpty &&
+        eventCategory != 'All') {
+      query = query.where('eventCategory', isEqualTo: eventCategory);
+    }
 
-    for (var doc in querySnapshot.docs) {
+    final querySnapshot = await query.get();
+    final trimmedKeyword = keyword.trim();
 
-      Map<String, dynamic>? data = doc.data() as Map<String, dynamic>?;
+    if (trimmedKeyword.isEmpty) {
+      return querySnapshot.docs;
+    }
 
-      if (data == null) continue;
+    final searchKeyword = trimmedKeyword.toLowerCase();
+    final matchedEvents = <QueryDocumentSnapshot<Map<String, dynamic>>>[];
 
-      String? fieldValue;
+    for (final doc in querySnapshot.docs) {
+      final data = doc.data();
+      final fieldValue = _fieldForSearch(data, searchBy);
 
-      switch (searchBy.toLowerCase()) {
-        case 'title':
-          fieldValue = data['eventTitle'] as String?;
-          break;
-        default:
-          fieldValue = data['eventTitle'] as String?;
-          break;
-      }
-
-      if (fieldValue != null) {
-        if (fieldValue.toLowerCase().contains(searchKeyword)) {
-          matchedEvents.add(doc);
-        }
+      if (fieldValue != null &&
+          fieldValue.toLowerCase().contains(searchKeyword)) {
+        matchedEvents.add(doc);
       }
     }
 
     matchedEvents.sort((a, b) {
-      String aField = '';
-      String bField = '';
+      final aField = (_fieldForSearch(a.data(), searchBy) ?? '').toLowerCase();
+      final bField = (_fieldForSearch(b.data(), searchBy) ?? '').toLowerCase();
 
-      
-      switch (searchBy.toLowerCase()) {
-        case 'title':
-          aField = a.get('eventTitle')?.toString().toLowerCase() ?? '';
-          bField = b.get('eventTitle')?.toString().toLowerCase() ?? '';
-          break;
-        default:
-          aField = a.get('eventTitle')?.toString().toLowerCase() ?? '';
-          bField = b.get('eventTitle')?.toString().toLowerCase() ?? '';
-          break;
-      }
-
-      bool aStartsWith = aField.startsWith(searchKeyword);
-      bool bStartsWith = bField.startsWith(searchKeyword);
+      final aStartsWith = aField.startsWith(searchKeyword);
+      final bStartsWith = bField.startsWith(searchKeyword);
 
       if (aStartsWith && !bStartsWith) return -1;
       if (!aStartsWith && bStartsWith) return 1;
@@ -76,6 +61,16 @@ Future<List<DocumentSnapshot>> searchEvents(
 
     return matchedEvents;
   } catch (e) {
-    return [];
+    debugPrint('Error searching events: $e');
+    rethrow;
+  }
+}
+
+String? _fieldForSearch(Map<String, dynamic> data, String searchBy) {
+  switch (searchBy.toLowerCase()) {
+    case 'title':
+    default:
+      final value = data['eventTitle'];
+      return value?.toString();
   }
 }

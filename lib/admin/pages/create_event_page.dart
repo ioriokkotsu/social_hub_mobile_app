@@ -1,10 +1,12 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import 'package:social_hub/services/auth_service.dart';
 import 'package:social_hub/services/upload_cloudinary.dart';
 import 'package:social_hub/theme/theme.dart';
+import 'package:social_hub/widgets/safe_network_image.dart';
 
 class CreateEventPage extends StatefulWidget {
   const CreateEventPage({super.key});
@@ -31,11 +33,17 @@ class _CreateEventPageState extends State<CreateEventPage> {
   bool _isSaving = false;
   bool _isUploadingImage = false;
 
-  String? _selectedCategory;
-  String? _profileURL;
+  late String _selectedCategory;
+  String? _imageURL;
   DateTime? _startDate;
   DateTime? _endDate;
   List<String> _requiredRoles = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedCategory = _categoryOptions.first;
+  }
 
   @override
   void dispose() {
@@ -48,9 +56,14 @@ class _CreateEventPageState extends State<CreateEventPage> {
   }
 
   Future<void> _pickDateTime({required bool isStartDate}) async {
+    final now = DateTime.now();
+    final DateTime? minDate = isStartDate ? null : (_startDate ?? now);
     DateTime fallback = isStartDate
-        ? (_startDate ?? DateTime.now())
-        : (_endDate ?? _startDate ?? DateTime.now());
+        ? (_startDate ?? now)
+        : (_endDate ?? _startDate ?? now);
+    if (minDate != null && fallback.isBefore(minDate)) {
+      fallback = minDate;
+    }
     DateTime tempDate = fallback;
 
     final selected = await showModalBottomSheet<DateTime>(
@@ -88,9 +101,7 @@ class _CreateEventPageState extends State<CreateEventPage> {
                 child: CupertinoDatePicker(
                   mode: CupertinoDatePickerMode.dateAndTime,
                   initialDateTime: fallback,
-                  minimumDate: isStartDate
-                      ? null
-                      : (_startDate ?? DateTime.now()),
+                  minimumDate: minDate,
                   use24hFormat: false,
                   onDateTimeChanged: (value) => tempDate = value,
                 ),
@@ -123,7 +134,7 @@ class _CreateEventPageState extends State<CreateEventPage> {
 
     setState(() => _isUploadingImage = true);
     try {
-      final uploadedUrl = await uploadToCloudinary(image.path);
+      final uploadedUrl = await uploadToCloudinary(image);
       if (!mounted) return;
       if (uploadedUrl == null || uploadedUrl.isEmpty) {
         ScaffoldMessenger.of(
@@ -131,7 +142,7 @@ class _CreateEventPageState extends State<CreateEventPage> {
         ).showSnackBar(const SnackBar(content: Text('Image upload failed.')));
         return;
       }
-      setState(() => _profileURL = uploadedUrl);
+      setState(() => _imageURL = uploadedUrl);
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(const SnackBar(content: Text('Cover image uploaded.')));
@@ -148,8 +159,20 @@ class _CreateEventPageState extends State<CreateEventPage> {
   void _addRole() {
     final role = _roleController.text.trim();
     if (role.isEmpty) return;
+    if (role.length > 60) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Each role must be 60 characters or fewer.')),
+      );
+      return;
+    }
     if (_requiredRoles.contains(role)) {
       _roleController.clear();
+      return;
+    }
+    if (_requiredRoles.length >= 50) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Maximum of 50 required roles allowed.')),
+      );
       return;
     }
     setState(() {
@@ -165,8 +188,18 @@ class _CreateEventPageState extends State<CreateEventPage> {
   Future<void> _saveEvent() async {
     if (_isSaving) return;
 
+    final currentUser = AuthService().currentUser;
+    if (currentUser == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please sign in again to create an event.'),
+        ),
+      );
+      return;
+    }
+
     final title = _titleController.text.trim();
-    final category = (_selectedCategory ?? '').trim();
+    final category = _selectedCategory.trim();
     final venue = _venueController.text.trim();
     final amount = double.tryParse(_amountController.text.trim());
     final description = _descriptionController.text.trim();
@@ -186,9 +219,38 @@ class _CreateEventPageState extends State<CreateEventPage> {
       return;
     }
 
-    if (amount < 0) {
+    if (title.length > 150) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Target amount must be zero or greater.')),
+        const SnackBar(
+          content: Text('Event title must be 150 characters or fewer.'),
+        ),
+      );
+      return;
+    }
+
+    if (venue.length > 200) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Venue must be 200 characters or fewer.'),
+        ),
+      );
+      return;
+    }
+
+    if (description.length > 5000) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Description must be 5000 characters or fewer.'),
+        ),
+      );
+      return;
+    }
+
+    if (!amount.isFinite || amount < 0 || amount > 100000000) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Target amount must be between 0 and 100,000,000.'),
+        ),
       );
       return;
     }
@@ -208,6 +270,15 @@ class _CreateEventPageState extends State<CreateEventPage> {
         .toSet()
         .toList();
 
+    if (cleanRoles.length > 50 || cleanRoles.any((r) => r.length > 60)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Up to 50 roles allowed, each 60 characters or fewer.'),
+        ),
+      );
+      return;
+    }
+
     final payload = <String, dynamic>{
       'eventTitle': title,
       'eventCategory': category,
@@ -218,11 +289,12 @@ class _CreateEventPageState extends State<CreateEventPage> {
       'amountRaised': 0.0,
       'eventDescription': description,
       'requiredRoles': cleanRoles,
-      'profileURL': _profileURL ?? '',
+      'eventImageURL': _imageURL ?? '',
       'organizedBy': FirebaseFirestore.instance
           .collection('ngo')
-          .doc(AuthService().currentUser?.uid) as DocumentReference,
-      'listJoinedVolunteer': <String>[],
+          .doc(currentUser.uid),
+      'listJoinedVolunteers': <Map<String, dynamic>>[],
+      'volunteersCount': 0,
       'status': 'Active',
       'createdAt': FieldValue.serverTimestamp(),
     };
@@ -255,10 +327,9 @@ class _CreateEventPageState extends State<CreateEventPage> {
         backgroundColor: AppColors.surface,
         elevation: 0,
         iconTheme: const IconThemeData(color: AppColors.textMuted),
-        title: const Text(
+        title: Text(
           'Create New Event',
-          style: TextStyle(
-            fontFamily: 'Poppins',
+          style: GoogleFonts.poppins(
             color: AppColors.textMain,
             fontSize: 18,
             fontWeight: FontWeight.bold,
@@ -274,56 +345,60 @@ class _CreateEventPageState extends State<CreateEventPage> {
               children: [
                 GestureDetector(
                   onTap: _changeCoverImage,
-                  child: Container(
-                    height: 140,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(16),
-                      image: DecorationImage(
-                        image: NetworkImage(
-                          _profileURL ??
-                              'https://images.unsplash.com/photo-1497645851419-f06bcaeb1525?w=500&q=80',
-                        ),
-                        fit: BoxFit.cover,
-                        colorFilter: const ColorFilter.mode(
-                          Colors.black38,
-                          BlendMode.darken,
-                        ),
-                      ),
-                    ),
-                    child: Center(
-                      child: _isUploadingImage
-                          ? const CircularProgressIndicator(color: Colors.white)
-                          : Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: const [
-                                Icon(
-                                  Icons.camera_alt,
-                                  color: Colors.white,
-                                  size: 24,
-                                ),
-                                SizedBox(height: 6),
-                                Text(
-                                  'Change Cover Image',
-                                  style: TextStyle(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(16),
+                    child: SizedBox(
+                      height: 140,
+                      width: double.infinity,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          SafeNetworkImage(
+                            imageUrl: _imageURL,
+                            fit: BoxFit.cover,
+                            fallbackIcon: Icons.image_outlined,
+                            backgroundColor: AppColors.textMain,
+                            iconColor: Colors.transparent,
+                          ),
+                          const ColoredBox(color: Colors.black38),
+                          Center(
+                            child: _isUploadingImage
+                                ? const CircularProgressIndicator(
                                     color: Colors.white,
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
+                                  )
+                                : const Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(
+                                        Icons.camera_alt,
+                                        color: Colors.white,
+                                        size: 24,
+                                      ),
+                                      SizedBox(height: 6),
+                                      Text(
+                                        'Change Cover Image',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                ),
-                              ],
-                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
                 const SizedBox(height: 20),
-
                 _buildLabel('Event Title'),
                 _buildTextField(
                   controller: _titleController,
                   hint: 'e.g. Clean Rivers Initiative',
+                  maxLength: 150,
                 ),
                 const SizedBox(height: 16),
-
                 Row(
                   children: [
                     Expanded(
@@ -341,6 +416,7 @@ class _CreateEventPageState extends State<CreateEventPage> {
                           _buildTextField(
                             controller: _venueController,
                             hint: 'Location Name',
+                            maxLength: 200,
                           ),
                         ],
                       ),
@@ -348,7 +424,6 @@ class _CreateEventPageState extends State<CreateEventPage> {
                   ],
                 ),
                 const SizedBox(height: 16),
-
                 Row(
                   children: [
                     Expanded(
@@ -379,7 +454,6 @@ class _CreateEventPageState extends State<CreateEventPage> {
                   ],
                 ),
                 const SizedBox(height: 16),
-
                 _buildLabel('Target Amount (RM)'),
                 _buildTextField(
                   controller: _amountController,
@@ -387,7 +461,6 @@ class _CreateEventPageState extends State<CreateEventPage> {
                   isNumber: true,
                 ),
                 const SizedBox(height: 16),
-
                 _buildLabel('Required Roles'),
                 Row(
                   children: [
@@ -395,6 +468,7 @@ class _CreateEventPageState extends State<CreateEventPage> {
                       child: _buildTextField(
                         controller: _roleController,
                         hint: 'Type role and press enter',
+                        maxLength: 60,
                         onSubmitted: (_) => _addRole(),
                       ),
                     ),
@@ -425,12 +499,12 @@ class _CreateEventPageState extends State<CreateEventPage> {
                       .toList(),
                 ),
                 const SizedBox(height: 16),
-
                 _buildLabel('Event Description'),
                 _buildTextField(
                   controller: _descriptionController,
                   hint: 'Describe the event goals and impact...',
                   maxLines: 4,
+                  maxLength: 5000,
                 ),
               ],
             ),
@@ -494,6 +568,7 @@ class _CreateEventPageState extends State<CreateEventPage> {
     required TextEditingController controller,
     String? hint,
     int maxLines = 1,
+    int? maxLength,
     bool isNumber = false,
     ValueChanged<String>? onSubmitted,
   }) {
@@ -508,6 +583,7 @@ class _CreateEventPageState extends State<CreateEventPage> {
         controller: controller,
         onFieldSubmitted: onSubmitted,
         maxLines: maxLines,
+        maxLength: maxLength,
         keyboardType: isNumber
             ? const TextInputType.numberWithOptions(decimal: true)
             : TextInputType.text,
@@ -519,6 +595,7 @@ class _CreateEventPageState extends State<CreateEventPage> {
         decoration: InputDecoration(
           hintText: hint,
           border: InputBorder.none,
+          counterText: maxLength == 5000 ? null : '',
           hintStyle: const TextStyle(
             color: AppColors.textMuted,
             fontWeight: FontWeight.normal,
@@ -570,8 +647,8 @@ class _CreateEventPageState extends State<CreateEventPage> {
 
   Widget _buildDropdown() {
     final options = <String>{..._categoryOptions};
-    if (_selectedCategory != null && _selectedCategory!.isNotEmpty) {
-      options.add(_selectedCategory!);
+    if (_selectedCategory.isNotEmpty) {
+      options.add(_selectedCategory);
     }
     final list = options.toList();
 
@@ -585,9 +662,8 @@ class _CreateEventPageState extends State<CreateEventPage> {
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String>(
           isExpanded: true,
-          value: _selectedCategory ?? list.first,
-          style: const TextStyle(
-            fontFamily: 'Inter',
+          value: _selectedCategory,
+          style: GoogleFonts.inter(
             fontSize: 14,
             fontWeight: FontWeight.w500,
             color: AppColors.textMain,
@@ -611,7 +687,7 @@ class _CreateEventPageState extends State<CreateEventPage> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.1),
+        color: color.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(4),
       ),
       child: Row(

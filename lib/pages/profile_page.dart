@@ -1,11 +1,13 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:social_hub/pages/donation_history_page.dart';
 import 'package:social_hub/pages/edit_profile_page.dart';
 import 'package:social_hub/pages/volunteer_dashboard.dart';
 import 'package:social_hub/services/auth_service.dart';
 import 'package:social_hub/services/stream_builder.dart';
 import 'package:social_hub/theme/theme.dart';
+import 'package:social_hub/widgets/safe_network_image.dart';
 
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
@@ -15,13 +17,44 @@ class ProfilePage extends StatefulWidget {
 }
 
 class _ProfilePageState extends State<ProfilePage> {
+  Stream<DocumentSnapshot<Map<String, dynamic>>>? _userStream;
+
+  @override
+  void initState() {
+    super.initState();
+    final currentUser = AuthService().currentUser;
+    if (currentUser != null) {
+      _userStream = AuthService().getUserDataSnapshot(currentUser.uid);
+    }
+  }
+
+  String _formatContactNumber(dynamic rawContact) {
+    final trimmed = rawContact?.toString().trim() ?? '';
+    if (trimmed.isEmpty) return 'Contact Number';
+    return trimmed.startsWith('+') ? trimmed : '+$trimmed';
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (_userStream == null) {
+      return const Scaffold(
+        backgroundColor: AppColors.appBg,
+        body: Center(
+          child: Text(
+            'Please sign in to view your profile.',
+            style: TextStyle(color: AppColors.textMuted, fontSize: 14),
+          ),
+        ),
+      );
+    }
+
     return FirestoreStreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-      stream: AuthService().getUserDataSnapshot(
-        AuthService().currentUser?.uid ?? '',
-      ),
-      builder: (user) {
+      stream: _userStream!,
+      width: double.infinity,
+      height: double.infinity,
+      builder: (userSnapshot) {
+        final user = userSnapshot.data() ?? {};
+        final displayName = user['displayName']?.toString() ?? 'Display Name';
         return Scaffold(
           backgroundColor: AppColors.appBg,
           body: Stack(
@@ -46,8 +79,6 @@ class _ProfilePageState extends State<ProfilePage> {
                             Align(
                               alignment: Alignment.center,
                               child: Container(
-                                width: 80,
-                                height: 80,
                                 decoration: BoxDecoration(
                                   shape: BoxShape.circle,
                                   border: Border.all(
@@ -55,45 +86,30 @@ class _ProfilePageState extends State<ProfilePage> {
                                     width: 4,
                                   ),
                                   boxShadow: softShadow,
-                                  image: DecorationImage(
-                                    image: NetworkImage(
-                                      user['profileURL'] ??
-                                          'https://i.pravatar.cc/150?img=32',
-                                    ),
-                                    fit: BoxFit.cover,
+                                ),
+                                child: SafeAvatar(
+                                  imageUrl: user['profileURL']?.toString(),
+                                  radius: 36,
+                                  fallbackText: displayName,
+                                  backgroundColor: AppColors.primary.withValues(
+                                    alpha: 0.12,
                                   ),
+                                  textColor: AppColors.primary,
                                 ),
                               ),
                             ),
-                            
-                            
-                            
-                            
-                            
-                            
-                            
-                            
-                            
-                            
-                            
-                            
-                            
-                            
-                            
-                            
                           ],
                         ),
                         const SizedBox(height: 12),
                         Text(
-                          user['displayName'] ?? 'Display Name',
-                          style: const TextStyle(
-                            fontFamily: 'Poppins',
+                          displayName,
+                          style: GoogleFonts.poppins(
                             fontSize: 20,
                             fontWeight: FontWeight.bold,
                           ),
                         ),
                         Text(
-                          '${user['occupation'] ?? 'Occupation'} | +${user['contactNumber'] ?? 'Contact Number'}',
+                          '${user['occupation'] ?? 'Occupation'} | ${_formatContactNumber(user['contactNumber'])}',
                           style: const TextStyle(
                             fontSize: 12,
                             color: AppColors.textMuted,
@@ -107,14 +123,6 @@ class _ProfilePageState extends State<ProfilePage> {
                           ),
                         ),
                         const SizedBox(height: 12),
-                        
-                        
-                        
-                        
-                        
-                        
-                        
-                        
                       ],
                     ),
                   ),
@@ -130,13 +138,11 @@ class _ProfilePageState extends State<ProfilePage> {
                           onTap: () {
                             Navigator.push(
                               context,
-                              createSlideRoute(VolunteerDashboardPage()),
+                              createSlideRoute(const VolunteerDashboardPage()),
                             );
                           },
                         ),
-                        const SizedBox(
-                          height: 16,
-                        ),
+                        const SizedBox(height: 16),
                         _buildMenuBtn(
                           icon: Icons.favorite_outline,
                           iconColor: AppColors.accent,
@@ -144,13 +150,11 @@ class _ProfilePageState extends State<ProfilePage> {
                           onTap: () {
                             Navigator.push(
                               context,
-                              createSlideRoute(DonationHistoryPage()),
+                              createSlideRoute(const DonationHistoryPage()),
                             );
                           },
                         ),
-                        const SizedBox(
-                          height: 16,
-                        ),
+                        const SizedBox(height: 16),
                         _buildMenuBtn(
                           icon: Icons.person_outline,
                           iconColor: AppColors.secondary,
@@ -158,15 +162,10 @@ class _ProfilePageState extends State<ProfilePage> {
                           onTap: () {
                             Navigator.push(
                               context,
-                              createSlideRoute(EditProfilePage()),
+                              createSlideRoute(const EditProfilePage()),
                             );
                           },
                         ),
-                        
-                        
-                        
-                        
-                        
                         const Padding(
                           padding: EdgeInsets.symmetric(vertical: 16),
                           child: Divider(color: AppColors.gray100),
@@ -180,28 +179,8 @@ class _ProfilePageState extends State<ProfilePage> {
           ),
         );
       },
-      width: double.infinity,
-      height: double.infinity,
     );
   }
-
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
 
   Widget _buildMenuBtn({
     required IconData icon,
@@ -216,8 +195,6 @@ class _ProfilePageState extends State<ProfilePage> {
         borderRadius: BorderRadius.circular(24),
         onTap: onTap,
         highlightColor: AppColors.primary.withValues(alpha: 0.5),
-        
-        
         child: Container(
           margin: const EdgeInsets.only(bottom: 8),
           decoration: BoxDecoration(
@@ -225,7 +202,7 @@ class _ProfilePageState extends State<ProfilePage> {
             borderRadius: BorderRadius.circular(24),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withOpacity(0.02),
+                color: Colors.black.withValues(alpha: 0.02),
                 blurRadius: 10,
                 offset: const Offset(0, 2),
               ),

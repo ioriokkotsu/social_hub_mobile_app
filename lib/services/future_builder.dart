@@ -1,3 +1,4 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:shimmer/shimmer.dart';
 
@@ -11,6 +12,7 @@ class FirestoreFutureBuilder<T> extends StatelessWidget {
 
   final double? width;
   final double? height;
+  final double? radius;
 
   const FirestoreFutureBuilder({
     super.key,
@@ -21,6 +23,7 @@ class FirestoreFutureBuilder<T> extends StatelessWidget {
     this.loading,
     this.errorBuilder,
     this.empty,
+    this.radius,
   });
 
   @override
@@ -48,6 +51,10 @@ class FirestoreFutureBuilder<T> extends StatelessWidget {
           return empty ?? const Center(child: Text("No data"));
         }
 
+        if (data is DocumentSnapshot && !data.exists) {
+          return empty ?? const Center(child: Text("No data"));
+        }
+
         return builder(data);
       },
     );
@@ -60,9 +67,12 @@ class FirestoreFutureBuilder<T> extends StatelessWidget {
       child: IntrinsicWidth(
         child: IntrinsicHeight(
           child: Container(
-            constraints: BoxConstraints(minWidth: width ?? 50, minHeight: height ?? 20),
+            constraints: BoxConstraints(
+              minWidth: width ?? 50,
+              minHeight: height ?? 20,
+            ),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(radius ?? 10),
               color: Colors.grey[300],
             ),
           ),
